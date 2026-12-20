@@ -13,14 +13,11 @@ async function lookup(dir: FileSystemDirectoryHandle, name: string, preferred: "
     if (isMismatch(error)) exact = await direct(preferred === "file" ? "directory" : "file");
     else if (!isMissing(error)) throw error;
   }
-  // A case-sensitive folder can hold test.lua and TEST.lua; the card is treated as
-  // case-insensitive, so two such names are refused even when one matches exactly.
-  let others = 0;
-  if (exact) {
-    for await (const candidate of dir.values()) if (key(candidate.name) === key(name) && candidate.name !== exact.name) others++;
-    if (others) throw new Error("Ambiguous casing: " + name);
-    return exact;
-  }
+  // An exact hit is used as it is. Listing the folder on every lookup to look for a second
+  // entry in other casing made each file a folder scan, which on Android's storage access
+  // costs seconds per file, and on a case-insensitive card the hit carries the asked-for name
+  // anyway. Two case-equivalent names are still refused when there is no exact hit.
+  if (exact) return exact;
   let match: FileSystemHandle | null = null;
   for await (const candidate of dir.values()) {
     if (key(candidate.name) === key(name)) {
@@ -96,6 +93,13 @@ export class BrowserCardStore implements CardStore {
     validPath(path);
     const dir = await this.directory(parent(path));
     const handle = dir && await lookup(dir, basename(path));
-    if (dir && handle) await dir.removeEntry(handle.name, { recursive });
+    if (!dir || !handle) return;
+    // A folder is emptied entry by entry and then removed on its own: on Android, Chrome's
+    // removeEntry with { recursive: true } through the system's storage access was seen not to
+    // return for a folder whose files were already gone.
+    if (recursive && handle.kind === "directory") {
+      for (const entry of await this.list(path)) await this.remove(path + "/" + entry.name, true);
+    }
+    await dir.removeEntry(handle.name);
   }
 }
