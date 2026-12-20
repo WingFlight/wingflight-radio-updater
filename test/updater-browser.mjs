@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { serveSite } from "../tools/serve-site.mjs";
 import { sha256 } from "../dist/app/hash.js";
@@ -42,6 +45,14 @@ async function newContext(support = true) {
         { tag_name: "release/0.1.1", name: "Rotorflight Updater 0.1.1", prerelease: false, draft: false, html_url: "https://github.com/rotorflight/radio-updater/releases/tag/release/0.1.1",
           assets: ["windows-x64", "macos-arm64", "macos-x64", "linux-x64"].map(asset) }]) });
     }
+    // Master and the branches of the Lua scripts; the other packages answer 404, as a refused
+    // GitHub request would, so both the branch entries and the single fallback line are seen.
+    const json = (body) => route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const scripts = "https://api.github.com/repos/rotorflight/rotorflight-lua-scripts";
+    const address = route.request().url();
+    if (address === scripts) return json({ default_branch: "master" });
+    if (address.startsWith(scripts + "/branches?")) return json([{ name: "RF-1.0.x", commit: { sha: "b".repeat(40) } }, { name: "master", commit: { sha: "a".repeat(40) } }]);
+    if (address === scripts + "/commits/" + "a".repeat(40)) return json({ commit: { committer: { date: "2026-12-01T10:00:00Z" } } });
     const id = Number(route.request().url().split("/").at(-1));
     const release = catalog.releases.find((item) => item.githubAssetId === id);
     if (!release) return route.fulfill({ status: 404, headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" });
@@ -127,7 +138,19 @@ try {
   check(withTest.some((name) => name.includes("(release candidate)")) === luaChannels.has("candidate") &&
     withTest.some((name) => name.includes("(snapshot)")) === luaChannels.has("snapshot"), "the box adds exactly the test versions the catalogue has");
   check(!/\(/.test(withTest[0]), "releases stay first with the box");
+  await fallback.page.waitForFunction(() => document.querySelector('[data-package="lua-scripts"] option[data-development]')?.textContent.startsWith("master ("));
+  const developmentEntries = (id) => fallback.page.locator('[data-package="' + id + '"] select[data-field=version] option[data-development]')
+    .evaluateAll((options) => options.map((option) => [option.textContent, option.disabled]));
+  check(JSON.stringify(await developmentEntries("lua-scripts")) === JSON.stringify([ ["master (aaaaaaa, 2026-12-01) | desktop app only", true], ["RF-1.0.x (bbbbbbb) | desktop app only", true] ]) &&
+    (await versionNames()).slice(-2)[0].startsWith("master ("),
+    "with the box, master and the branches follow the releases, disabled, as entries of the desktop app");
+  check(JSON.stringify(await developmentEntries("ethos-suite")) === JSON.stringify([ ["master / branches | desktop app only", true] ]),
+    "where GitHub does not answer, a single disabled line stands for master and the branches");
+  check((await scriptsRow.locator(".development-note a").getAttribute("href")).length > 0 &&
+    (await scriptsRow.locator(".development-note").textContent()).includes("desktop app"), "the row points to the desktop app");
   await fallback.page.locator("#include-test").uncheck();
+  check(await fallback.page.locator("option[data-development]").count() === 0 && await fallback.page.locator(".development-note").count() === 0,
+    "without the box no development entry is listed");
   check(await fallback.page.locator("h1").textContent() === "Update your radio", "the page starts in the browser's language (English)");
   await fallback.page.locator("#ui-language").selectOption("de");
   await fallback.page.waitForFunction((title) => document.querySelector("h1").textContent === title &&
@@ -169,6 +192,46 @@ try {
     "after one online visit the page opens offline with its catalogue and offers no downloads");
   await fresh.context.close();
 
+  // A new build deployed while the page is open: its service worker takes over and the page offers
+  // to reload, as the desktop app announces a newer updater. The second build is the same files
+  // with a changed worker script, which is what a deploy changes for the browser.
+  // Served from a copy of the build, so the deploy changes the copy and never the build itself.
+  const copy = await mkdtemp(path.join(tmpdir(), "updater-deploy-"));
+  try {
+    const dist = fileURLToPath(new URL("../dist/", import.meta.url));
+    await cp(dist, copy, { recursive: true, filter: (source) => !source.slice(dist.length).startsWith("packages") });
+    // This copy's catalogue has no Ethos release at all, for the row without releases below.
+    const trimmed = { ...catalog, releases: catalog.releases.filter((release) => release.packageId !== "ethos-suite") };
+    await writeFile(path.join(copy, "catalog.json"), JSON.stringify(trimmed));
+    const site = await serveSite(0, copy);
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      await context.route("https://api.github.com/**", (route) => route.fulfill({ status: 404, headers: { "Access-Control-Allow-Origin": "*" }, body: "{}" }));
+      const page = await context.newPage();
+      const address = "http://127.0.0.1:" + site.address().port + "/";
+      await page.goto(address);
+      await page.evaluate(() => navigator.serviceWorker.ready);
+      await page.reload();
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+      await page.waitForFunction(() => !document.querySelector("#catalog-state").textContent.includes("..."));
+      check(await page.locator("#page-update").isHidden(), "no update notice on the build the page started with (nor on the worker's first install)");
+      await page.locator("#include-test").check();
+      const ethosRow = page.locator('[data-package="ethos-suite"]');
+      await page.waitForFunction(() => document.querySelector('[data-package="ethos-suite"] option[data-development]'));
+      check(await ethosRow.locator("select[data-field=version]").isDisabled() &&
+        await ethosRow.locator("option[data-development]").count() === 1 && await ethosRow.locator(".development-note").count() === 1 &&
+        await ethosRow.locator("input[type=checkbox]").isDisabled(),
+        "a package without any release still lists master and the branches as desktop-only entries, and cannot be installed");
+      await page.locator("#include-test").uncheck();
+      await appendFile(path.join(copy, "service-worker.js"), "\n// next build\n");
+      await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+      await page.waitForSelector("#page-update:not([hidden])", { timeout: 30_000 });
+      check((await page.locator("#page-update").textContent()).includes("A newer version of the updater is available") &&
+        await page.locator("#page-reload").isEnabled() && page.url() === address, "a newer build taking over the open page is announced with a Reload button, without reloading by itself");
+      await context.close();
+    } finally { await new Promise((resolve) => site.close(resolve)); }
+  } finally { await rm(copy, { recursive: true, force: true }); }
+
   const edge = await newContext();
   await seed(edge.page, {
     "RADIO/radio.yml": "board: tx16smk3\nsemver: 2.12.6\n",
@@ -194,8 +257,17 @@ try {
   if (quick) await edge.page.locator('[data-package="edgetx-suite"] input[type=checkbox]').uncheck();
   else await choose(edge.page, "edgetx-suite");
   await choose(edge.page, "lua-scripts");
+  // From the top of the page the status panel is out of view, so the fixed bar must appear.
+  await edge.page.evaluate(() => window.scrollTo(0, 0));
+  check(await edge.page.locator("#progress-label").evaluate((label) => label.getBoundingClientRect().top > window.innerHeight), "status panel starts out of view");
   await edge.page.locator("#install-selected").click();
+  await edge.page.waitForFunction(() => !document.querySelector("#status-bar").hidden && document.querySelector("#status-bar-label").textContent !== "", undefined, { polling: "raf", timeout: 60_000 });
+  check(true, "status bar shows the step while the status panel is out of view");
   const installed = await waitOperation(edge.page);
+  check(await edge.page.locator("#status-bar").isHidden(), "status bar hidden once the action is over");
+  const installLog = await edge.page.locator("#activity-text").textContent();
+  check(installLog.includes("Removing temporary files") && /Verifying installation took \d+\.\d s/.test(installLog) &&
+    /files are already on the card unchanged/.test(installLog), "the log names each phase with the time it took, the unchanged files and the cleanup");
   check(installed.includes("Installed " + (quick ? "1" : "2") + " package"), "selected actual EdgeTX packages installed through the UI");
   check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes(byId("lua-scripts").version), "Lua scripts release read back");
   check(await read(edge.page, "SCRIPTS/RF2/settings.lua") === "pilot RF2 settings", "pilot settings preserved");
@@ -207,18 +279,22 @@ try {
 
   const fixture = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.1.0"' });
   const fixtureRelease = localRelease("lua-scripts", fixture, "1.1.0");
-  await edge.page.evaluate(async ({ release, data }) => {
+  const moved = await edge.page.evaluate(async ({ release, data }) => {
     const { BrowserCardStore } = await import("/app/browser-store.js");
     const { installPackage } = await import("/app/transaction.js");
     const store = new BrowserCardStore(await navigator.storage.getDirectory());
-    const original = store.write.bind(store);
-    store.write = async (path, bytes) => {
-      if (path === "SCRIPTS/RF2/MSP/test.lua") throw new Error("Simulated card removal");
-      await original(path, bytes);
-    };
+    // Files are moved into place where the browser can (OPFS can); the card goes away at one of
+    // them, so that move and the copy it would fall back to both fail.
+    const original = { write: store.write.bind(store), move: store.move.bind(store) };
+    let moves = 0;
+    const removed = (path) => { if (path === "SCRIPTS/RF2/MSP/test.lua") throw new Error("Simulated card removal"); };
+    store.write = async (path, bytes) => { removed(path); await original.write(path, bytes); };
+    store.move = async (from, to) => { removed(to); await original.move(from, to); moves++; };
     try { await installPackage(store, release, new Uint8Array(data)); }
     catch (error) { if (!String(error).includes("Simulated card removal")) throw error; }
+    return moves;
   }, { release: fixtureRelease, data: Array.from(fixture) });
+  check(moved > 0, "staged files are moved into place in the browser (FileSystemHandle.move)");
   await cardSelected(edge.page, "EdgeTX");
   check(await edge.page.locator("#recovery").isVisible() && await edge.page.locator("#cancel").isHidden(), "applying transaction displayed as recovery-only");
   await edge.page.locator("#resume").click();

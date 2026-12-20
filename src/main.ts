@@ -9,6 +9,8 @@ import { emptyHint, preferredRelease, preselected, versionLabel, visibleReleases
 import { language, languages, loadLanguage, phase, t, translatePage } from "./i18n.js";
 import { type CardSession, type CatalogueSource, UpdaterService } from "./service.js";
 import { setTraceSink, setVerbose } from "./trace.js";
+import { discoverVersionEntries, type VersionEntry, versionEntry } from "./branches.js";
+import { PageUpdate } from "./page-update.js";
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => el<HTMLButtonElement>(id);
@@ -24,11 +26,36 @@ let session: CardSession | null = null;
 let busy = true;
 let catalogueFailed = false;
 const choices = new Map<PackageId, { release: Release; checked: boolean }>();
+// Master and the official branches per package, looked up once when test versions are first
+// shown. The desktop app builds and installs them; the page lists them, disabled, so both show
+// the same Version list.
+const development = new Map<PackageId, VersionEntry[]>();
+let developmentRequested = false;
+let developmentRender = false;
+function discoverDevelopment() {
+  if (developmentRequested) return;
+  developmentRequested = true;
+  for (const id of Object.keys(policies) as PackageId[]) {
+    discoverVersionEntries(id).then((entries) => { development.set(id, entries); },
+      (error) => logActivity(t("development.branchesFailed", { package: policyFor(id).name, error: errorText(error) })))
+      .then(() => { if (busy) developmentRender = true; else renderPackages(); });
+  }
+}
 // The first lines (version, browser, support) stay when the log is trimmed, so a saved log
 // always says where it came from.
 const activityHead: string[] = [];
 const activityLines: string[] = [];
 let lastPhase = "";
+let phaseStarted = 0;
+// One-off steps whose duration says nothing; the same list as the desktop app's.
+const untimed = ["Unchanged files", "Installation complete"];
+/** Log how long the phase that just ended took (shared with the desktop app: status.phaseTook). */
+function closePhase() {
+  if (lastPhase && !untimed.includes(lastPhase)) {
+    logActivity(t("status.phaseTook", { phase: phase(lastPhase), seconds: ((performance.now() - phaseStarted) / 1000).toFixed(1) }));
+  }
+  lastPhase = "";
+}
 function logActivity(message: string, head = false) {
   const line = "[" + new Date().toLocaleTimeString() + "] " + message;
   (head ? activityHead : activityLines).push(line);
@@ -52,15 +79,37 @@ function result(message: string, error = false) {
   if (message) logActivity(message);
 }
 function progress(event: Progress) {
-  if (lastPhase !== event.phase || event.done === 0) { logActivity(phase(event.phase)); lastPhase = event.phase; }
+  if (lastPhase !== event.phase) {
+    closePhase();
+    logActivity(event.phase === "Unchanged files" ? t("status.unchanged", { count: event.done, total: event.total }) : phase(event.phase));
+    lastPhase = event.phase; phaseStarted = performance.now();
+  }
   const bar = el<HTMLProgressElement>("progress");
   bar.hidden = false; bar.max = Math.max(1, event.total); bar.value = event.total ? event.done : 0;
   el("progress-label").textContent = phase(event.phase) + (event.total && event.phase !== "Checking allocation" ? " | " + event.done + " / " + event.total : "");
   el("progress-file").textContent = event.detail ?? "";
+  syncStatusBar();
 }
 function finishProgress(message: string) {
   const bar = el<HTMLProgressElement>("progress"); bar.hidden = false; bar.max = 1; bar.value = 1;
   el("progress-label").textContent = message; el("progress-file").textContent = "";
+  syncStatusBar();
+}
+
+// While an action runs, the page above the status panel can push it out of view. A bar fixed to
+// the bottom of the window then repeats the step, the progress and the current file; it hides
+// again once the status itself is in view or the action is over. The desktop app keeps its
+// status panel fixed at the bottom for the same reason.
+let statusInView = false;
+function syncStatusBar() {
+  const bar = el("status-bar");
+  if (!bar) return;
+  bar.hidden = !busy || statusInView;
+  if (bar.hidden) return;
+  el("status-bar-label").textContent = el("progress-label").textContent;
+  el("status-bar-file").textContent = el("progress-file").textContent;
+  const source = el<HTMLProgressElement>("progress"), copy = el<HTMLProgressElement>("status-bar-progress");
+  copy.hidden = source.hidden; copy.max = source.max; copy.value = source.value;
 }
 const fileSize = (size: number) => (size / (1024 * 1024)).toFixed(1) + " MiB";
 
@@ -101,6 +150,7 @@ function showCard() {
 }
 
 function updateAvailability() {
+  syncStatusBar();
   button("choose-card").disabled = busy || !service.supported;
   button("refresh-catalog").disabled = busy;
   input("include-test").disabled = busy;
@@ -113,6 +163,9 @@ function updateAvailability() {
     catalogue?.releases.some((release) => release.sha256 === pending.release.sha256 && release.packageId === pending.release.packageId);
   button("resume").disabled = busy || !pending || (pending.phase === "staging" && !remoteAvailable);
   button("cancel").disabled = busy || !pending;
+  // Guarded: a page served from an older cached index.html has no such button.
+  const reload = document.getElementById("page-reload") as HTMLButtonElement | null;
+  if (reload) reload.disabled = busy;
   input("repair-file").disabled = busy || !pending;
   const localCompatible = compatible(select("local-package").value as PackageId);
   button("install-local").disabled = busy || !localCompatible;
@@ -120,7 +173,7 @@ function updateAvailability() {
   for (const row of el("packages").querySelectorAll<HTMLElement>(".package")) {
     const id = row.dataset.package as PackageId;
     for (const control of row.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>("input, select, button")) {
-      control.disabled = busy || (control instanceof HTMLInputElement && (!compatible(id) || !choices.has(id))) || (control instanceof HTMLButtonElement && (!window.isSecureContext || catalogueSource === "bundled-metadata"));
+      control.disabled = busy || !!control.dataset.locked || (control instanceof HTMLInputElement && (!compatible(id) || !choices.has(id))) || (control instanceof HTMLButtonElement && (!window.isSecureContext || catalogueSource === "bundled-metadata"));
     }
   }
 }
@@ -153,7 +206,16 @@ function renderPackages() {
       choices.delete(id); checkbox.disabled = true;
       const explanation = document.createElement("p"); explanation.className = "muted";
       explanation.textContent = t(emptyHint(all, includeTest));
-      row.append(explanation); list.append(row); continue;
+      row.append(explanation);
+      if (includeTest) {
+        // As the desktop app, which offers master and the branches here too; the page only lists them.
+        const versions = document.createElement("select"); versions.dataset.field = "version"; versions.dataset.locked = "1"; versions.disabled = true;
+        for (const entry of developmentOptions(id)) versions.append(entry);
+        const fields = document.createElement("div"); fields.className = "fields";
+        fields.append(field(t("packages.version"), versions));
+        row.append(fields, developmentNote());
+      }
+      list.append(row); continue;
     }
     const previous = choices.get(id);
     const preferred = preferredRelease(available, installed, previous?.release.file)!;
@@ -183,6 +245,7 @@ function renderPackages() {
       changeLanguage();
     };
     for (const [tag, entries] of groups) versions.append(option(tag, versionLabel(entries[0], { candidate: t("packages.candidate"), snapshot: t("packages.snapshot") })));
+    if (includeTest) for (const entry of developmentOptions(id)) versions.append(entry);
     versions.value = preferred.tag;
     versions.addEventListener("change", changeVersion); languages.addEventListener("change", changeLanguage);
     changeVersion();
@@ -198,9 +261,29 @@ function renderPackages() {
     const fields = document.createElement("div"); fields.className = "fields";
     fields.append(field(t("packages.version"), versions), field(t("packages.language"), languages));
     const footer = document.createElement("div"); footer.className = "package-footer"; footer.append(metadata, download);
-    row.append(fields, footer); list.append(row);
+    row.append(fields, footer);
+    if (includeTest) row.append(developmentNote());
+    list.append(row);
   }
   updateAvailability();
+}
+
+/** Master and the branches, built from source by the desktop app only; listed disabled so the page
+ * offers the same choices. */
+function developmentOptions(id: PackageId): HTMLOptionElement[] {
+  const entries = development.get(id);
+  const offered = entries?.length ? entries.map((entry) => versionEntry(entry) + " | " + t("packages.desktopOnly")) : [t("packages.developmentDesktopOnly")];
+  return offered.map((text) => { const entry = option("", text); entry.disabled = true; entry.dataset.development = "1"; return entry; });
+}
+
+function developmentNote() {
+  const note = document.createElement("p"); note.className = "muted development-note";
+  const link = document.createElement("a");
+  link.textContent = t("packages.developmentLink");
+  link.href = desktopRelease ? "#desktop-panel" : "https://github.com/rotorflight/radio-updater/releases";
+  if (!desktopRelease) link.rel = "noopener";
+  note.append(t("packages.developmentNote") + " ", link);
+  return note;
 }
 
 async function refreshCard() {
@@ -211,10 +294,11 @@ async function refreshCard() {
 async function runAction(work: () => Promise<void>) {
   if (busy) return;
   busy = true; updateAvailability(); result("");
-  try { await work(); }
+  try { await work(); closePhase(); }
   catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") result(t("status.cancelled"));
     else {
+      closePhase();
       result(errorText(error), true);
       el<HTMLProgressElement>("progress").hidden = true;
       el("progress-label").textContent = t("status.stopped");
@@ -222,7 +306,10 @@ async function runAction(work: () => Promise<void>) {
         try { await refreshCard(); } catch (reason) { notice(t("status.cardUnreadable", { error: errorText(reason) }), true); }
       }
     }
-  } finally { busy = false; updateAvailability(); }
+  } finally {
+    busy = false; updateAvailability();
+    if (developmentRender) { developmentRender = false; renderPackages(); }
+  }
 }
 
 function catalogueLabel() {
@@ -297,7 +384,15 @@ async function resume(file?: File) {
     if (!original) throw new Error(t("error.originalUnavailable"));
     const downloaded = await service.download(original, base); bytes = downloaded.bytes;
   }
-  await service.resume(bytes, progress);
+  // A file neither staged nor in place: the release ZIP is downloaded again and checked by its
+  // digest, as the desktop app does. Only a ZIP this catalogue does not have is asked for.
+  const recover = async () => {
+    const original = catalogue?.releases.find((release) => release.packageId === tx.release.packageId && release.sha256 === tx.release.sha256);
+    if (!original || catalogueSource === "bundled-metadata") return null;
+    logActivity(t("recovery.downloading", { asset: original.asset }));
+    return (await service.download(original, base)).bytes;
+  };
+  await service.resume(bytes, progress, recover);
   await refreshCard(); finishProgress(t("status.recovered")); result(t("status.recoveredText"));
 }
 
@@ -321,7 +416,7 @@ button("choose-card").addEventListener("click", () => void runAction(async () =>
   }
 }));
 button("refresh-catalog").addEventListener("click", () => void runAction(loadCatalogue));
-input("include-test").addEventListener("change", renderPackages);
+input("include-test").addEventListener("change", () => { if (input("include-test").checked) discoverDevelopment(); renderPackages(); });
 button("install-selected").addEventListener("click", () => void runAction(installSelected));
 el<HTMLFormElement>("local-form").addEventListener("submit", (event) => { event.preventDefault(); void runAction(installLocal); });
 button("resume").addEventListener("click", () => void runAction(() => resume()));
@@ -331,7 +426,7 @@ input("repair-file").addEventListener("change", () => {
 });
 button("cancel").addEventListener("click", () => void runAction(async () => {
   if (!window.confirm(t("confirm.discard"))) return;
-  await service.cancel(); await refreshCard(); finishProgress(t("status.prepCancelled"));
+  await service.cancel(progress); await refreshCard(); finishProgress(t("status.prepCancelled"));
 }));
 // Numbered steps where the page can switch an Ethos radio: 1. storage mode, 2. the drive.
 function showSteps() {
@@ -448,6 +543,11 @@ watchEthos(showEthosState);
 el("progress-label").textContent = t("status.ready");
 showCard(); renderPackages();
 busy = false;
+// Text set anywhere on the status line reaches the bar; the progress value is synced where it is set.
+new MutationObserver(syncStatusBar).observe(el("progress-label"), { childList: true, characterData: true, subtree: true });
+if ("IntersectionObserver" in window) {
+  new IntersectionObserver((entries) => { statusInView = entries[entries.length - 1].isIntersecting; syncStatusBar(); }).observe(el("progress-label"));
+}
 // Diagnostics come after the page is usable: nothing here may leave the buttons disabled.
 setTraceSink(logActivity);
 try {
@@ -469,5 +569,17 @@ void runAction(loadCatalogue);
 void loadDesktopRelease();
 // Installable as an app; the worker keeps its own copy of the catalogue for offline use.
 if ("serviceWorker" in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register("./service-worker.js").catch((error) => logActivity(t("status.offlineUnavailable", { error: errorText(error) })));
+  // A newer build taking over an open page is announced, as the desktop app announces a newer updater.
+  const pageUpdate = new PageUpdate(!!navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    const notice = document.getElementById("page-update");
+    if (!notice || !pageUpdate.controllerChanged()) return;
+    notice.hidden = false;
+    logActivity(t("update.newBuild"));
+  });
+  document.getElementById("page-reload")?.addEventListener("click", () => { if (pageUpdate.mayReload(busy)) location.reload(); });
+  navigator.serviceWorker.register("./service-worker.js")
+    // A tab left open looks for a new build each time the page starts, not only on navigation.
+    .then((registration) => registration.update().catch(() => { /* offline: the cached build stays */ }))
+    .catch((error) => logActivity(t("status.offlineUnavailable", { error: errorText(error) })));
 }

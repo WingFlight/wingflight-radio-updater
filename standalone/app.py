@@ -7,6 +7,7 @@ import queue
 import tempfile
 import sys
 import threading
+import time
 import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -19,8 +20,10 @@ import ethos_usb
 import update_check
 import i18n
 from i18n import t
-from development import Branch, download_and_build, local_development_release
-from development_ui import DevelopmentDialog, confirm_translation_warnings
+from development import (Branch, discover_languages, discover_version_entries, download_and_build,
+                         local_development_release, version_entry)
+from development_ui import (DevelopmentDialog, cached_development_zip, confirm_translation_warnings,
+                            drop_development_zip, install_kept)
 
 
 def catalogue_path():
@@ -35,6 +38,10 @@ def version_label(path=None):
         return json.loads(path.read_text(encoding="utf-8"))["label"]
     except (OSError, ValueError, KeyError, TypeError):
         return "(version unknown, run npm run build)"
+
+
+# One-off steps whose duration says nothing.
+UNTIMED = ("Unchanged files", "Installation complete")
 
 
 def read_zip(path):
@@ -58,6 +65,10 @@ class PackageRow:
         self.checked = tk.BooleanVar()
         self.touched = False
         self.previous_file = None
+        # Development builds offered in the Version list (desktop only): label -> Branch.
+        self.development = {}
+        self.previous_development = None
+        self.development_language = None  # the language chosen for a development build
         self.status = tk.StringVar(value=policy["system"])
         self.hint = tk.StringVar()
         self.metadata = tk.StringVar()
@@ -90,6 +101,8 @@ class PackageRow:
     def forget(self):
         """A new card: the choice goes back to the rule, as on the web page."""
         self.previous_file = None
+        self.previous_development = None
+        self.development_language = None
         self.touched = False
         self.versions.set("")
 
@@ -97,6 +110,7 @@ class PackageRow:
         old = self.selected()
         if old is None and self.previous_file:
             old = {"file": self.previous_file}
+        kept = self.selected_branch() or self.previous_development
         self.releases = [release for release in releases if release["packageId"] == self.policy["id"]]
         self.visible = visible_releases(self.releases, include_test)
         # A card of the other radio system hides the package, as the web page does.
@@ -108,7 +122,11 @@ class PackageRow:
         self.status.set(t("packages.installed", version=installed[0] or t("packages.unknown")) if installed else t("packages.notInstalled") if compatible else self.policy["system"])
         for widget in (self.hint_label, self.version_label, self.language_label, self.versions, self.languages, self.footer):
             widget.grid_remove()
-        if not self.visible:
+        # While test versions are shown: master and the official branches, after the releases.
+        # They are built from source on this computer when installed.
+        entries = self.app.development.get(self.policy["id"], []) if include_test else []
+        self.development = {version_entry(branch, date): branch for branch, date in entries}
+        if not self.visible and not self.development:
             self.hint.set(t(empty_hint(self.releases, include_test)))
             self.hint_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
             self.checked.set(False)
@@ -123,18 +141,33 @@ class PackageRow:
         for release in self.visible:
             self.groups.setdefault(release["tag"], []).append(release)
         self.labels = {release_label(entries[0], self.words): tag for tag, entries in self.groups.items()}
-        self.versions["values"] = tuple(self.labels)
+        self.versions["values"] = tuple(self.labels) + tuple(self.development)
         preferred = preferred_release(self.visible, {"version": installed[0], "language": installed[1]} if installed else None,
                                       old["file"] if old else None)
-        self.versions.set(release_label(preferred, self.words))
+        # A development build stays chosen while it is offered (the same commit, or the same branch).
+        branch = next((label for label, row in self.development.items() if kept and row.name == kept.name), None)
+        self.versions.set(branch or (release_label(preferred, self.words) if preferred else next(iter(self.development))))
         self.checked.set(preselected(installed, self.checked.get() if self.touched else None))
-        self.change_version(preferred["language"])
+        self.change_version(preferred["language"] if preferred else None)
+
+    def development_languages(self, branch):
+        """The languages the commit provides, as the Master / Branches dialog finds them; None while
+        they are being looked up."""
+        return self.app.development_languages(self.policy["id"], branch)
 
     def change_version(self, language=None):
-        rows = self.groups.get(self.labels.get(self.versions.get()), [])
+        branch = self.selected_branch()
+        if branch is not None:
+            self.previous_development = branch
+            rows = [{"language": lang} for lang in (self.development_languages(branch) or ())]
+        else:
+            self.previous_development = None
+            rows = self.groups.get(self.labels.get(self.versions.get()), [])
         languages = tuple(dict.fromkeys(r["language"] for r in rows))
         current = self.language_codes.get(self.languages.get(), self.languages.get())
-        chosen = next((lang for lang in (language, current, "en", "all") if lang in languages), languages[0] if languages else "")
+        # A development build keeps the language chosen for it over the release's language.
+        order = (self.development_language, current, language) if branch is not None else (language, current)
+        chosen = next((lang for lang in order + ("en", "all") if lang in languages), languages[0] if languages else "")
         everything = t("packages.languageAll")
         self.language_codes = {(everything if lang == "all" else lang): lang for lang in languages}
         self.languages["values"] = tuple(self.language_codes)
@@ -143,19 +176,39 @@ class PackageRow:
 
     def change_language(self):
         release = self.selected()
-        if release:
+        if self.selected_branch() is not None:
+            languages = self.development_languages(self.selected_branch())
+            failed = self.app.language_lists.get((self.policy["id"], self.selected_branch().commit)) == "failed"
+            if languages:
+                self.development_language = self.language_codes.get(self.languages.get(), self.languages.get())
+            self.metadata.set(t("packages.developmentBuild") if languages is not None else
+                              t("development.languagesUnavailable") if failed else t("development.loadingLanguages"))
+        elif release:
             self.previous_file = release["file"]
             size = f"{release['size'] / (1024 * 1024):.1f} MiB"
             self.metadata.set(size + ("" if release["channel"] == "release" else " | " + t("packages.testVersion")))
         self.changed()
 
+    def selected_branch(self):
+        """The development branch chosen in the Version list, else None."""
+        return self.development.get(self.versions.get())
+
+    def selected_development(self):
+        """(branch, language) of a chosen development build whose language is known, else None."""
+        branch = self.selected_branch()
+        languages = self.development_languages(branch) if branch else None
+        language = self.language_codes.get(self.languages.get(), self.languages.get())
+        return (branch, language) if languages and language in languages else None
+
     def selected(self):
+        if self.selected_branch() is not None:
+            return None
         tag = getattr(self, "labels", {}).get(self.versions.get())
         language = self.language_codes.get(self.languages.get(), self.languages.get())
         return next((r for r in self.visible if r["tag"] == tag and r["language"] == language), None)
 
     def enable(self, enabled, downloadable):
-        self.check.configure(state="normal" if enabled and self.visible else "disabled")
+        self.check.configure(state="normal" if enabled and (self.visible or self.development) else "disabled")
         for field in (self.versions, self.languages):
             field.configure(state="readonly" if enabled else "disabled")
         self.download.configure(state="normal" if downloadable else "disabled")
@@ -168,9 +221,14 @@ class App:
         self.info = None
         self.pending = None
         self.busy = False
-        self.events = queue.Queue()
+        # Kept when the window is rebuilt in another language: background lookups still report here.
+        self.events = getattr(self, "events", None) or queue.Queue()
         self.last_phase = ""
         self.development_dialog = None
+        # Development builds in the Version lists; kept when the window is rebuilt in another language.
+        self.development = getattr(self, "development", {})
+        self.development_requested = getattr(self, "development_requested", False)
+        self.language_lists = getattr(self, "language_lists", {})
         root.title(t("app.title") + " " + version_label())
         root.geometry("1100x880")
         root.minsize(900, 700)
@@ -242,7 +300,10 @@ class App:
         # radio cards are offered, and one is chosen by itself only when it is the only one.
         found = ttk.Frame(card, style="Panel.TFrame")
         found.pack(fill="x", pady=(12, 0))
-        ttk.Label(found, text=t("card.found"), style="Panel.TLabel", wraplength=300).pack(anchor="w")
+        # In the desktop app the list is the second step; the button below is only the way to a
+        # folder the search did not find. On the web page the button is the step itself.
+        ttk.Label(found, text=t("card.step2found") if ethos_usb.available() else t("card.found"),
+                  style="Panel.TLabel", wraplength=300).pack(anchor="w")
         found_row = ttk.Frame(found, style="Panel.TFrame")
         found_row.pack(fill="x", pady=(3, 0))
         self.found = ttk.Combobox(found_row, state="readonly")
@@ -254,8 +315,7 @@ class App:
         self.found_cards = []
         self.usb_hint = tk.StringVar()
         ttk.Label(found, textvariable=self.usb_hint, style="Muted.TLabel", wraplength=300).pack(anchor="w", pady=(4, 0))
-        self.choose = ttk.Button(card, text=t("card.step2") if ethos_usb.available() else t("card.choose"),
-                                 command=self.choose_card, style="Primary.TButton")
+        self.choose = ttk.Button(card, text=t("card.otherFolder"), command=self.choose_card)
         self.choose.pack(fill="x", pady=(10, 0))
         self.recovery = ttk.Frame(card, style="Panel.TFrame")
         ttk.Label(self.recovery, text=t("recovery.title"), style="Strong.TLabel").pack(anchor="w", pady=(12, 2))
@@ -278,7 +338,7 @@ class App:
         theme.divider(packages)
         self.include_test = tk.BooleanVar(value=False)
         self.test_toggle = ttk.Checkbutton(packages, text=t("packages.includeTest"),
-                                           variable=self.include_test, command=self.render)
+                                           variable=self.include_test, command=self.toggle_test)
         self.test_toggle.pack(anchor="w", pady=(8, 2))
         group = ttk.Frame(packages, style="Panel.TFrame")
         group.pack(fill="x")
@@ -330,6 +390,49 @@ class App:
         elif getattr(self, "newer", None):
             self.show_update(self.newer)
 
+    def toggle_test(self):
+        if self.include_test.get():
+            self.discover_development()
+        self.render()
+
+    def discover_development(self, again=False):
+        """Look up master and the official branches of every package off the UI thread, once,
+        when test versions are first shown. It never makes the app busy; a package GitHub does not
+        answer for is logged and simply offers no development builds."""
+        if self.development_requested and not again:
+            return
+        self.development_requested = True
+        packages, events = list(self.catalog.policies), self.events
+
+        # The thread holds the queue, not the window: Tk objects must never be freed off the UI thread.
+        def run():
+            for package in packages:
+                try:
+                    events.put(("development", (package, discover_version_entries(package), None)))
+                except Exception as error:
+                    events.put(("development", (package, [], str(error))))
+        threading.Thread(target=run, daemon=True).start()
+
+    def development_languages(self, package, branch):
+        """The languages a development commit offers; looked up in the background the first time.
+        A failed lookup is not repeated until the catalogue is refreshed."""
+        key = (package, branch.commit)
+        if self.language_lists.get(key) == "failed":
+            return None
+        if key not in self.language_lists:
+            self.language_lists[key] = None
+            events = self.events
+
+            def run():
+                try:
+                    languages = discover_languages(package, branch)
+                except Exception as error:
+                    events.put(("log", t("development.languagesFailed", branch=branch.name, error=error)))
+                    languages = None
+                events.put(("development-languages", (key, languages)))
+            threading.Thread(target=run, daemon=True).start()
+        return self.language_lists[key]
+
     def check_for_update(self):
         def run():
             self.events.put(("update", update_check.check(version_label(), fetch)))
@@ -352,7 +455,8 @@ class App:
         if self.development_dialog and not self.development_dialog.closed:
             self.development_dialog.close()
         kept = (self.store, self.info, self.pending, self.include_test.get(), self.log.get("1.0", "end-1c"))
-        rows = {row.policy["id"]: (row.selected()["file"] if row.selected() else row.previous_file, row.checked.get(), row.touched)
+        rows = {row.policy["id"]: (row.selected()["file"] if row.selected() else row.previous_file, row.checked.get(), row.touched,
+                                   row.selected_branch() or row.previous_development, row.development_language)
                 for row in self.rows}
         local = self.local_package.get()
         progress = (self.progress["value"], self.progress["maximum"])
@@ -364,7 +468,7 @@ class App:
         self.include_test.set(kept[3])
         for row in self.rows:
             if row.policy["id"] in rows:
-                row.previous_file, checked, row.touched = rows[row.policy["id"]]
+                row.previous_file, checked, row.touched, row.previous_development, row.development_language = rows[row.policy["id"]]
                 row.versions.set("")  # the next render takes the kept choice, not the fresh default
                 if row.touched:
                     row.checked.set(checked)
@@ -407,7 +511,15 @@ class App:
                 messagebox.showerror(t("status.saveLog"), str(error))
 
     def report(self, phase, done, total, detail):
-        self.events.put(("progress", (phase, done, total, detail)))
+        # Stamped where the work happens, so the time a phase took does not depend on the window.
+        self.events.put(("progress", (phase, done, total, detail, time.monotonic())))
+
+    def close_phase(self, now=None):
+        """Log how long the phase that just ended took (shared with the web page: status.phaseTook)."""
+        if self.last_phase and self.last_phase not in UNTIMED:
+            took = (now if now is not None else time.monotonic()) - self.phase_started
+            self.log_line(t("status.phaseTook", phase=i18n.phase(self.last_phase), seconds=f"{took:.1f}"))
+        self.last_phase = ""
 
     def worker(self, action, callback=None):
         if self.busy:
@@ -433,6 +545,27 @@ class App:
                 if event == "update":
                     self.show_update(value)
                     continue
+                if event == "log":
+                    self.log_line(value)
+                    continue
+                if event == "development":
+                    package, entries, error = value
+                    if error:
+                        self.log_line(t("development.branchesFailed", package=self.catalog.policies[package]["name"], error=error))
+                    else:
+                        self.development[package] = entries
+                    if not self.busy:
+                        self.render()
+                    continue
+                if event == "development-languages":
+                    key, languages = value
+                    self.language_lists[key] = "failed" if languages is None else languages
+                    for row in self.rows:
+                        branch = row.selected_branch()
+                        if row.policy["id"] == key[0] and branch is not None and branch.commit == key[1]:
+                            row.change_version()
+                    self.availability()
+                    continue
                 if event == "installed":
                     for row in self.rows:
                         if row.policy["id"] == value:
@@ -440,14 +573,16 @@ class App:
                             row.touched = True
                     continue
                 if event == "progress":
-                    phase, done, total, detail = value
+                    phase, done, total, detail, stamp = value
                     if phase != self.last_phase:
-                        self.log_line(i18n.phase(phase))
-                        self.last_phase = phase
+                        self.close_phase(stamp)
+                        self.log_line(t("status.unchanged", count=done, total=total) if phase == "Unchanged files" else i18n.phase(phase))
+                        self.last_phase, self.phase_started = phase, stamp
                     self.status.set(f"{i18n.phase(phase)} ({done}/{total})" + (f" — {detail}" if detail else ""))
                     self.progress.configure(maximum=max(1, total), value=done)
                 else:
                     self.busy = False
+                    self.close_phase()
                     if event == "error":
                         self.status.set(value)
                         self.log_line(value)
@@ -470,6 +605,9 @@ class App:
                 return self.catalog.refresh(), None
             except Exception as error:
                 return self.catalog.releases, str(error)
+        if self.include_test.get():
+            self.discover_development(again=True)
+        self.language_lists = {key: value for key, value in self.language_lists.items() if value != "failed"}
         def loaded(result):
             releases, error = result
             self.source.set(self.source_text(len(releases)))
@@ -635,7 +773,9 @@ class App:
         state(self.development_button, enabled)
         state(self.test_toggle, enabled)
         state(self.install_button, ready and any(
-            row.checked.get() and self.compatible(row.policy["id"]) and row.selected() and self.catalog.downloadable(row.selected()) for row in self.rows))
+            row.checked.get() and self.compatible(row.policy["id"]) and (
+                row.selected_development() or (row.selected() and self.catalog.downloadable(row.selected())))
+            for row in self.rows))
         state(self.local_button, ready)
         state(self.resume_button, enabled and self.pending is not None)
         state(self.repair_button, enabled and self.pending is not None and self.pending["phase"] != "complete")
@@ -646,23 +786,60 @@ class App:
         return messagebox.askyesno(t("app.title"), t("confirm.card", action=title, card=self.store.root))
 
     def install(self):
-        releases = [row.selected() for row in self.rows if row.checked.get() and self.compatible(row.policy["id"])]
-        releases = [release for release in releases if release]
-        if not releases or not self.confirm(t("confirm.install", list=", ".join(r["asset"] for r in releases))):
+        """Download the chosen releases and build the chosen development commits, then install all
+        of them through the same installer. A development build goes the Master / Branches
+        dialog's way (download the pinned commit, build, verify), without a ZIP being saved."""
+        chosen = []
+        for row in self.rows:
+            if not row.checked.get() or not self.compatible(row.policy["id"]):
+                continue
+            development = row.selected_development()
+            if development:
+                chosen.append((row.policy["id"], None) + development)
+            elif row.selected() and self.catalog.downloadable(row.selected()):
+                chosen.append((row.policy["id"], row.selected(), None, None))
+            elif row.selected():
+                # Not available from this catalogue (offline, or only cached metadata): the other
+                # ticked packages are still installed.
+                self.log_line(t("packages.notDownloadable", name=row.policy["name"], version=row.selected()["version"]))
+        if not chosen:
             return
-        installer = Installer(self.catalog.policies, self.store, self.report)
-        def run():
-            packages = []
-            for release in releases:
-                self.report(t("status.downloading"), 0, 1, release["asset"])
-                packages.append((release, self.catalog.download(release)))
-            for release, data in packages:
-                installer.install(release, data)
-                # As on the web page: each package is unticked as soon as it is installed,
-                # so a later failure does not offer it again.
-                self.events.put(("installed", release["packageId"]))
+        names = [release["asset"] if release else f"{self.catalog.policies[package]['name']} {branch.name} {branch.commit[:7]}"
+                 for package, release, branch, _ in chosen]
+        if not self.confirm(t("confirm.install", list=", ".join(names))):
+            return
+        policies, store = self.catalog.policies, self.store
 
-        self.worker(run, lambda _result: self.status.set(t("status.complete")))
+        def fetch_all():
+            packages = []
+            for package, release, branch, language in chosen:
+                if release:
+                    self.report(t("status.downloading"), 0, 1, release["asset"])
+                    packages.append((release, self.catalog.download(release)))
+                else:
+                    self.events.put(("log", t("development.building", branch=branch.name, commit=branch.commit[:7])))
+                    built, data = download_and_build(policies, package, branch, language, self.report)
+                    self.events.put(("log", t("development.built", branch=branch.name, commit=branch.commit[:7], sha=built["sha256"])))
+                    packages.append((built, data))
+            return packages
+
+        def install_all(packages):
+            # Ethos sources may leave translation markers; the pilot decides, as in the dialog.
+            packages = [(release, data) for release, data in packages if confirm_translation_warnings(release, self.root)
+                        or self.log_line(t("development.cancelled"))]
+            if not packages:
+                return
+            installer = Installer(policies, store, self.report)
+
+            def run():
+                for release, data in packages:
+                    install_kept(installer, release, data)
+                    # As on the web page: each package is unticked as soon as it is installed,
+                    # so a later failure does not offer it again.
+                    self.events.put(("installed", release["packageId"]))
+            self.worker(run, lambda _result: self.status.set(t("status.complete")))
+
+        self.worker(fetch_all, install_all)
 
     def save_zip(self, row):
         release = row.selected()
@@ -721,17 +898,30 @@ class App:
             detail += "\n" + t("confirm.rebuild", commit=source["commit"])
         if self.confirm(detail):
             installer = Installer(self.catalog.policies, self.store, self.report)
+
+            def recover():
+                # Only asked for when a file is neither staged nor in place: the release again from
+                # its source, or the development build's kept ZIP; both are checked against the
+                # SHA-256 in the journal. Otherwise the pilot is asked for the file, as before.
+                if remote is not None:
+                    self.events.put(("log", t("recovery.downloading", asset=original["asset"])))
+                    return self.catalog.download(remote)
+                return cached_development_zip(original)
+
             def run():
                 if path:
                     data = read_zip(path)
                 elif rebuild:
-                    _, data = download_and_build(self.catalog.policies, original["packageId"],
-                        Branch(source["branch"], source["commit"]), source["language"], self.report)
+                    data = cached_development_zip(original)
+                    if data is None:
+                        _, data = download_and_build(self.catalog.policies, original["packageId"],
+                            Branch(source["branch"], source["commit"]), source["language"], self.report)
                 elif tx["phase"] == "staging":
                     data = self.catalog.download(remote)
                 else:
                     data = None
-                installer.resume(data)
+                installer.resume(data, recover=recover)
+                drop_development_zip(original)
             self.worker(run)
 
     def cancel(self):

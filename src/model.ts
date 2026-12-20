@@ -68,8 +68,16 @@ export interface CardStore {
   kind(path: string): Promise<Entry["kind"] | null>;
   list(path: string): Promise<Entry[]>;
   read(path: string): Promise<Uint8Array | null>;
+  /** The size of a file without reading it; a store without it is read instead. */
+  size?(path: string): Promise<number | null>;
   write(path: string, bytes: Uint8Array): Promise<void>;
   remove(path: string, recursive?: boolean): Promise<void>;
+  /** Rename a file to another place on the same card, replacing a file there; a store without it copies. */
+  move?(from: string, to: string): Promise<void>;
+  /** Whether move() can work here at all; asked once before files are moved. */
+  canMove?(): boolean;
+  /** Remove one of the updater's own folders (RFUPDATE/staging, RFUPDATE/native-writes) in one walk, calling removed() per file. */
+  removeTree?(path: string, removed: () => void): Promise<void>;
 }
 
 export interface FileRecord {
@@ -95,6 +103,8 @@ export interface Transaction {
   release: Release;
   files: FileRecord[];
   protectedCount: number;
+  /** Files the card already held byte for byte when the installation was planned: neither staged nor moved. */
+  unchanged?: string[];
 }
 export interface Progress {
   phase: string;

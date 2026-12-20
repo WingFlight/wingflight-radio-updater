@@ -1,6 +1,7 @@
 """Regression and packaged executable checks for the native installer."""
 import io
 import json
+import shutil
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
+import core
 from core import CardStore, Catalogue, Installer, local_release, prepare, recognise
 
 CATALOGUE = Path(__file__).resolve().parents[1] / "dist" / "catalog.json"
@@ -58,12 +60,25 @@ def populate(root, files):
 
 
 class FaultStore(CardStore):
+    """Fails a chosen write, rename or removal, and counts what reaches the card."""
     fault = None
+
+    def __init__(self, root):
+        super().__init__(root)
+        self.writes, self.written, self.moves = [], 0, []
 
     def write(self, path, data):
         if self.fault and self.fault(path):
             raise OSError("Injected write failure")
+        self.writes.append(path)
+        self.written += len(data)
         super().write(path, data)
+
+    def move(self, source, destination):
+        if self.fault and self.fault(destination):
+            raise OSError("Injected move failure")
+        self.moves.append(destination)
+        super().move(source, destination)
 
 
 class NativeTests(unittest.TestCase):
@@ -153,16 +168,18 @@ class NativeTests(unittest.TestCase):
         self.installer.resume()
         self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), SUITE["SCRIPTS/TOOLS/rfsuite.lua"].encode())
 
-    def test_capacity_failure_cancel_preserves_original(self):
-        self.store.fault = lambda path: path == "RFUPDATE/reserve.bin"
+    def test_capacity_failure_refuses_before_any_write(self):
+        # The free space the system reports is what the check reads; a full card is simulated there.
+        # Staging needs the space (files are then moved into place), so it is checked before the
+        # first write and a full card is left exactly as it was.
         data = archive(SUITE)
-        with self.assertRaises(OSError):
-            self.installer.install(local_release("edgetx-suite", "local.zip", data), data)
-        self.assertEqual(self.installer.pending()["phase"], "ready")
-        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
-        self.store.fault = None
-        self.installer.cancel()
+        full = shutil.disk_usage(self.root)._replace(free=0)
+        with patch.object(core.shutil, "disk_usage", return_value=full):
+            with self.assertRaisesRegex(ValueError, "Not enough free space"):
+                self.installer.install(local_release("edgetx-suite", "local.zip", data), data)
+        self.assertEqual(self.store.writes, [])
         self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
 
     def test_foreign_state_refused(self):
         populate(self.root, {"RFUPDATE/foreign.txt": "keep"})
@@ -177,6 +194,9 @@ class NativeTests(unittest.TestCase):
             self.installer.install(local_release("edgetx-suite", "local.zip", data), data)
         self.assertEqual(self.installer.pending()["phase"], "ready")
         self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
+        self.assertEqual(self.store.read(conflict), b"pilot data")
+        self.installer.cancel()
+        self.assertIsNone(self.store.kind("RFUPDATE"))
         self.assertEqual(self.store.read(conflict), b"pilot data")
 
     def test_preflight_refuses_file_where_directory_goes(self):

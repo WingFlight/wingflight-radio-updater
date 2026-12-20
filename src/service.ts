@@ -96,13 +96,13 @@ export class UpdaterService {
     await this.locked(() => installPackage(this.requireStore(), release, bytes, listener));
   }
 
-  async resume(bytes: Uint8Array | undefined, listener: ProgressListener): Promise<void> {
+  async resume(bytes: Uint8Array | undefined, listener: ProgressListener, recover?: () => Promise<Uint8Array | null>): Promise<void> {
     if (this.native) return this.nativeProgress(listener, () => this.native!.resume(bytes && arrayBuffer(bytes)));
-    await this.locked(() => resumeInstallation(this.requireStore(), bytes, listener));
+    await this.locked(() => resumeInstallation(this.requireStore(), bytes, listener, recover));
   }
 
-  async cancel(): Promise<void> {
+  async cancel(listener: ProgressListener = () => {}): Promise<void> {
     if (this.native) return this.native.cancel();
-    await this.locked(() => cancelInstallation(this.requireStore()));
+    await this.locked(() => cancelInstallation(this.requireStore(), listener));
   }
 }

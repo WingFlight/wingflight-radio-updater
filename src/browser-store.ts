@@ -1,7 +1,7 @@
 import type { CardStore, Entry } from "./model.js";
 import { arrayBuffer } from "./hash.js";
 import { basename, key, parent, validPath } from "./paths.js";
-import { debug, traced } from "./trace.js";
+import { debug, note, traced } from "./trace.js";
 
 const isMissing = (error: unknown) => error instanceof DOMException && error.name === "NotFoundError";
 const isMismatch = (error: unknown) => error instanceof DOMException && error.name === "TypeMismatchError";
@@ -79,11 +79,29 @@ export class BrowserCardStore implements CardStore {
     const handle = await this.handle(path);
     if (!handle) return null;
     if (handle.kind !== "file") throw new Error("Expected a file: " + path);
-    return traced("read " + path, async () => {
-      const file = await (handle as FileSystemFileHandle).getFile();
+    const load = (fileHandle: FileSystemFileHandle) => traced("read " + path, async () => {
+      const file = await fileHandle.getFile();
       if (file.size > 256 * 1024 * 1024) throw new Error("Unsupported file read: " + path);
       return new Uint8Array(await file.arrayBuffer());
     });
+    try { return await load(handle as FileSystemFileHandle); }
+    catch (error) {
+      // Chrome refuses to read a File whose modification time changed after getFile(). On a FAT
+      // card under Windows that happens to a file written a moment ago, whose time is settled
+      // after it was closed. A fresh handle and File describe the file as it is now; this is
+      // tried once, and only for that error.
+      if (!(error instanceof DOMException && error.name === "InvalidStateError")) throw error;
+      note("Read again, the file changed after it was opened: " + path);
+      const fresh = await this.handle(path);
+      if (!fresh || fresh.kind !== "file") throw error;
+      return load(fresh as FileSystemFileHandle);
+    }
+  }
+
+  async size(path: string): Promise<number | null> {
+    const handle = await this.handle(path);
+    if (!handle || handle.kind !== "file") return null;
+    return traced("size of " + path, async () => (await (handle as FileSystemFileHandle).getFile()).size);
   }
 
   async write(path: string, bytes: Uint8Array): Promise<void> {
@@ -104,6 +122,55 @@ export class BrowserCardStore implements CardStore {
       if (!existing) await traced("remove " + path + " after a failed write", () => dir.removeEntry(handle.name)).catch(() => {});
       throw error;
     }
+  }
+
+  /** Chromium has move() on a file handle (FileSystemFileHandle.prototype); elsewhere the installer copies. */
+  canMove(): boolean {
+    return typeof FileSystemFileHandle !== "undefined" && typeof (FileSystemFileHandle.prototype as { move?: unknown }).move === "function";
+  }
+
+  async move(from: string, to: string): Promise<void> {
+    validPath(from); validPath(to);
+    const source = await this.handle(from);
+    if (!source || source.kind !== "file") throw new Error("Missing file to move: " + from);
+    const dir = (await this.directory(parent(to), true))!;
+    const existing = await lookup(dir, basename(to), to);
+    if (existing && existing.kind !== "file") throw new Error("A directory blocks a file: " + to);
+    // The name already on the card keeps its casing, as write() keeps it.
+    const name = existing?.name ?? basename(to);
+    const move = () => (source as FileSystemHandle & { move(parent: FileSystemDirectoryHandle, name: string): Promise<void> }).move(dir, name);
+    try { await traced("move " + from + " to " + to, move); }
+    catch (error) {
+      // A move can fail after the rename took effect. Then the file at the destination is the
+      // only copy: it is never removed, and the installer verifies it where it is.
+      if (!existing || !await this.handle(from)) throw error;
+      // Where a move does not replace an existing file, the old file goes first; the staged copy
+      // is still there if the move then fails, and the installer copies it instead.
+      await traced("remove " + to + " before the move", () => dir.removeEntry(existing.name));
+      await traced("move " + from + " to " + to, move);
+    }
+  }
+
+  async removeTree(path: string, removed: () => void): Promise<void> {
+    if (key(path) !== "rfupdate/staging" && key(path) !== "rfupdate/native-writes") throw new Error("Refusing recursive removal outside updater staging.");
+    const outer = await this.directory(parent(path));
+    const handle = outer && await lookup(outer, basename(path), path, "directory");
+    if (!outer || !handle) return;
+    if (handle.kind !== "directory") throw new Error("Expected a directory: " + path);
+    // Each folder is emptied entry by entry through the handle already held, then removed on its
+    // own (see remove() for why not { recursive: true }); no path is looked up from the root again.
+    const empty = async (dir: FileSystemDirectoryHandle, where: string): Promise<void> => {
+      const entries: FileSystemHandle[] = [];
+      for await (const entry of dir.values()) entries.push(entry);
+      for (const entry of entries) {
+        const inner = where + "/" + entry.name;
+        if (entry.kind === "directory") await empty(entry as FileSystemDirectoryHandle, inner);
+        await traced("remove " + inner, () => dir.removeEntry(entry.name));
+        if (entry.kind === "file") removed();
+      }
+    };
+    await empty(handle as FileSystemDirectoryHandle, path);
+    await traced("remove " + path, () => outer.removeEntry(handle.name));
   }
 
   async remove(path: string, recursive = false): Promise<void> {
