@@ -61,6 +61,20 @@ def send_request():
         device.close()
 
 
+STORAGE_ORDER = ("sdcard", "radio", "flash")
+
+
+def pick(cards):
+    """As the Ethos updater chooses (get_scripts_dir): the SD card, then the internal storage,
+    then the flash storage, the first that has a scripts folder. None when no drive has one --
+    the updater then does not guess either."""
+    for storage in STORAGE_ORDER:
+        for path, info in cards:
+            if info.get("storage") == storage and info.get("scripts"):
+                return path
+    return None
+
+
 def switch_and_wait(find_cards, timeout=60, resend_after=20, poll=1.0, clock=time.monotonic, sleep=time.sleep):
     """Send the request, then wait up to `timeout` seconds for a new Ethos card.
 
@@ -71,9 +85,12 @@ def switch_and_wait(find_cards, timeout=60, resend_after=20, poll=1.0, clock=tim
     start, resent = clock(), False
     while clock() - start < timeout:
         sleep(poll)
-        for path, info in find_cards():
-            if info["system"] == "Ethos" and path not in before:
-                return path
+        # As the Ethos updater: wait until a drive it would install to has appeared (on Windows a
+        # radio's drives can take 10-30 s, and not all at once).
+        new = [(path, info) for path, info in find_cards() if info["system"] == "Ethos" and path not in before]
+        chosen = pick(new)
+        if chosen:
+            return chosen
         if not resent and clock() - start >= resend_after and debug_port_present():
             send_request()
             resent = True

@@ -298,7 +298,7 @@ select("local-package").addEventListener("change", () => {
 });
 button("choose-card").addEventListener("click", () => void runAction(async () => {
   const chosen = await service.select();
-  if (chosen) { session = chosen; choices.clear(); showCard(); renderPackages(); }
+  if (chosen) { session = chosen; choices.clear(); showCard(); renderPackages(); checkDrive(); }
 }));
 button("refresh-catalog").addEventListener("click", () => void runAction(loadCatalogue));
 input("include-test").addEventListener("change", renderPackages);
@@ -313,6 +313,17 @@ button("cancel").addEventListener("click", () => void runAction(async () => {
   if (!window.confirm(t("confirm.discard"))) return;
   await service.cancel(); await refreshCard(); finishProgress(t("status.prepCancelled"));
 }));
+// The Ethos updater installs to the SD card, then the internal storage, then the flash
+// storage, the first that has a scripts folder. A drive without one is named, not refused;
+// the page cannot see the radio's other drives.
+function checkDrive() {
+  const card = session?.card;
+  if (!card) return;
+  if (card.system === "unknown" && card.firmwareDrive) { notice(t("card.firmwareDrive"), true); return; }
+  if (card.system === "Ethos" && !card.scripts) notice(t("ethos.notScriptsDrive"), true);
+  else notice("");
+}
+
 button("switch-ethos").hidden = !canSwitchEthos();
 button("switch-ethos").addEventListener("click", () => void runAction(async () => {
   if (await switchEthosToStorage()) result(t("status.ethosSent"));
