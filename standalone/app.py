@@ -1,0 +1,792 @@
+"""Rotorflight's portable Python desktop updater."""
+from datetime import datetime
+from pathlib import Path
+import json
+import os
+import queue
+import tempfile
+import sys
+import threading
+import webbrowser
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+from core import (CardStore, Catalogue, Installer, MAX_ARCHIVE, DEVELOPMENT_BUILDER, empty_hint, fetch, preferred_release,
+                  preselected, recognise, visible_releases, version_label as release_label)
+import theme
+import detect
+import ethos_usb
+import update_check
+import i18n
+from i18n import t
+from development import Branch, download_and_build, local_development_release
+from development_ui import DevelopmentDialog, confirm_translation_warnings
+
+
+def catalogue_path():
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+    return root / "dist" / "catalog.json"
+
+
+def version_label(path=None):
+    """The label written by the build (npm run build): X.Y.Z on a release, X.Y.Z+commit otherwise."""
+    path = path or catalogue_path().with_name("version.json")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["label"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "(version unknown, run npm run build)"
+
+
+def read_zip(path):
+    with open(path, "rb") as handle:
+        data = handle.read(MAX_ARCHIVE + 1)
+    if len(data) > MAX_ARCHIVE:
+        raise ValueError("ZIP exceeds its allowed size.")
+    return data
+
+
+class PackageRow:
+    """One package, laid out like the web page's package card."""
+    def __init__(self, app, parent, index, policy, changed):
+        self.app = app
+        self.policy = policy
+        self.releases = []
+        self.visible = []
+        self.groups = {}
+        self.words = {"candidate": t("packages.candidate"), "snapshot": t("packages.snapshot")}
+        self.language_codes = {}
+        self.checked = tk.BooleanVar()
+        self.touched = False
+        self.previous_file = None
+        self.status = tk.StringVar(value=policy["system"])
+        self.hint = tk.StringVar()
+        self.metadata = tk.StringVar()
+        self.border = tk.Frame(parent, background=theme.LINE)
+        self.border.grid(row=index, column=0, sticky="ew", pady=4)
+        self.frame = ttk.Frame(self.border, style="Row.TFrame", padding=(12, 9))
+        self.frame.pack(fill="x", padx=1, pady=1)
+        self.frame.columnconfigure(0, weight=1)
+        self.frame.columnconfigure(1, weight=1)
+        self.check = ttk.Checkbutton(self.frame, text=policy["name"], variable=self.checked,
+                                     command=self.ticked, style="Package.TCheckbutton")
+        self.check.grid(row=0, column=0, sticky="w")
+        ttk.Label(self.frame, textvariable=self.status, style="Muted.TLabel").grid(row=0, column=1, sticky="e")
+        self.hint_label = ttk.Label(self.frame, textvariable=self.hint, style="Muted.TLabel", wraplength=480)
+        self.versions, self.languages = [ttk.Combobox(self.frame, state="readonly", width=26) for _ in range(2)]
+        self.version_label = ttk.Label(self.frame, text=t("packages.version"), style="Panel.TLabel")
+        self.language_label = ttk.Label(self.frame, text=t("packages.language"), style="Panel.TLabel")
+        self.versions.bind("<<ComboboxSelected>>", lambda _event: self.change_version())
+        self.languages.bind("<<ComboboxSelected>>", lambda _event: self.change_language())
+        self.footer = ttk.Frame(self.frame, style="Row.TFrame")
+        ttk.Label(self.footer, textvariable=self.metadata, style="Muted.TLabel").pack(side="left")
+        self.download = ttk.Button(self.footer, text=t("packages.download"), command=lambda: app.save_zip(self))
+        self.download.pack(side="right")
+        self.changed = changed
+
+    def ticked(self):
+        self.touched = True
+        self.changed()
+
+    def forget(self):
+        """A new card: the choice goes back to the rule, as on the web page."""
+        self.previous_file = None
+        self.touched = False
+        self.versions.set("")
+
+    def load(self, releases, installed, compatible, include_test):
+        old = self.selected()
+        if old is None and self.previous_file:
+            old = {"file": self.previous_file}
+        self.releases = [release for release in releases if release["packageId"] == self.policy["id"]]
+        self.visible = visible_releases(self.releases, include_test)
+        # A card of the other radio system hides the package, as the web page does.
+        if self.app.store is not None and self.app.info and self.app.info["system"] != "unknown" and not compatible:
+            self.border.grid_remove()
+            self.checked.set(False)
+            return
+        self.border.grid()
+        self.status.set(t("packages.installed", version=installed[0] or t("packages.unknown")) if installed else t("packages.notInstalled") if compatible else self.policy["system"])
+        for widget in (self.hint_label, self.version_label, self.language_label, self.versions, self.languages, self.footer):
+            widget.grid_remove()
+        if not self.visible:
+            self.hint.set(t(empty_hint(self.releases, include_test)))
+            self.hint_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            self.checked.set(False)
+            self.changed()
+            return
+        self.version_label.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        self.language_label.grid(row=1, column=1, sticky="w", pady=(6, 0), padx=(8, 0))
+        self.versions.grid(row=2, column=0, sticky="ew")
+        self.languages.grid(row=2, column=1, sticky="ew", padx=(8, 0))
+        self.footer.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        self.groups = {}
+        for release in self.visible:
+            self.groups.setdefault(release["tag"], []).append(release)
+        self.labels = {release_label(entries[0], self.words): tag for tag, entries in self.groups.items()}
+        self.versions["values"] = tuple(self.labels)
+        preferred = preferred_release(self.visible, {"version": installed[0], "language": installed[1]} if installed else None,
+                                      old["file"] if old else None)
+        self.versions.set(release_label(preferred, self.words))
+        self.checked.set(preselected(installed, self.checked.get() if self.touched else None))
+        self.change_version(preferred["language"])
+
+    def change_version(self, language=None):
+        rows = self.groups.get(self.labels.get(self.versions.get()), [])
+        languages = tuple(dict.fromkeys(r["language"] for r in rows))
+        current = self.language_codes.get(self.languages.get(), self.languages.get())
+        chosen = next((lang for lang in (language, current, "en", "all") if lang in languages), languages[0] if languages else "")
+        everything = t("packages.languageAll")
+        self.language_codes = {(everything if lang == "all" else lang): lang for lang in languages}
+        self.languages["values"] = tuple(self.language_codes)
+        self.languages.set(everything if chosen == "all" else chosen)
+        self.change_language()
+
+    def change_language(self):
+        release = self.selected()
+        if release:
+            self.previous_file = release["file"]
+            size = f"{release['size'] / (1024 * 1024):.1f} MiB"
+            self.metadata.set(size + ("" if release["channel"] == "release" else " | " + t("packages.testVersion")))
+        self.changed()
+
+    def selected(self):
+        tag = getattr(self, "labels", {}).get(self.versions.get())
+        language = self.language_codes.get(self.languages.get(), self.languages.get())
+        return next((r for r in self.visible if r["tag"] == tag and r["language"] == language), None)
+
+    def enable(self, enabled, downloadable):
+        self.check.configure(state="normal" if enabled and self.visible else "disabled")
+        for field in (self.versions, self.languages):
+            field.configure(state="readonly" if enabled else "disabled")
+        self.download.configure(state="normal" if downloadable else "disabled")
+
+
+class App:
+    def __init__(self, root, catalog, first=True):
+        self.root, self.catalog = root, catalog
+        self.store = None
+        self.info = None
+        self.pending = None
+        self.busy = False
+        self.events = queue.Queue()
+        self.last_phase = ""
+        self.development_dialog = None
+        root.title(t("app.title") + " " + version_label())
+        root.geometry("1100x880")
+        root.minsize(900, 700)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        family = theme.apply(root)
+        # Header bar: the same wordmark, subtitle and refresh action as the web page.
+        header = ttk.Frame(root, style="Header.TFrame", padding=(22, 12))
+        header.pack(fill="x")
+        icon = catalogue_path().with_name("images") / "favicon-192.png"
+        if icon.is_file():
+            self.icon = tk.PhotoImage(file=str(icon))
+            root.iconphoto(True, self.icon)
+            self.mark = self.icon.subsample(6)
+            ttk.Label(header, image=self.mark, style="Wordmark.TLabel").pack(side="left")
+        else:
+            ttk.Label(header, text="RF", style="Mark.TLabel").pack(side="left")
+        ttk.Label(header, text="Rotorflight", style="Wordmark.TLabel").pack(side="left", padx=(9, 14))
+        tk.Frame(header, background=theme.CHROME_BORDER, width=1, height=20).pack(side="left", padx=(0, 14))
+        ttk.Label(header, text=t("header.subtitle"), style="Subtitle.TLabel").pack(side="left")
+        self.refresh_button = ttk.Button(header, text=t("header.refresh"), command=self.refresh, style="Chrome.TButton")
+        # Language of the updater itself: the system's at first, then the pilot's choice.
+        self.language = ttk.Combobox(header, values=list(i18n.languages.values()), state="readonly", width=9)
+        self.language.set(i18n.languages.get(i18n.current(), "English"))
+        self.language.bind("<<ComboboxSelected>>", lambda _event: self.change_language())
+        self.refresh_button.pack(side="right")
+        self.language.pack(side="right", padx=(8, 0))
+        # The desktop app's extra: official branches built from source.
+        self.development_button = ttk.Button(header, text=t("header.development"), command=self.open_development, style="Chrome.TButton")
+        self.development_button.pack(side="right", padx=8)
+        # The status panel and the footer stay at the bottom; the page above them scrolls when the
+        # window is too short, so progress and the log are never pushed out of sight.
+        bottom = ttk.Frame(root, padding=(22, 0, 22, 0))
+        bottom.pack(side="bottom", fill="x")
+        area, page_holder = theme.scrollable(root)
+        area.pack(fill="both", expand=True)
+        page = ttk.Frame(page_holder, padding=(22, 16, 22, 8))
+        page.pack(fill="both", expand=True)
+        ttk.Label(page, text=t("intro.title"), style="Intro.TLabel").pack(anchor="w")
+        ttk.Label(page, text=t("intro.text"),
+                  style="PageMuted.TLabel").pack(anchor="w", pady=(0, 12))
+        # Filled by the start-up check when a newer updater is published.
+        self.update_notice = ttk.Label(page, style="Notice.TLabel", cursor="hand2")
+        self.update_url = None
+        self.update_notice.bind("<Button-1>", lambda _event: self.update_url and webbrowser.open(self.update_url))
+        layout = ttk.Frame(page)
+        layout.pack(fill="x")
+        self.page_layout = layout
+        layout.columnconfigure(0, weight=4, uniform="columns")
+        layout.columnconfigure(1, weight=8, uniform="columns")
+        # Radio card panel.
+        card_outer, card = theme.panel(layout)
+        card_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        ttk.Label(card, text=t("card.title"), style="Title.TLabel").pack(anchor="w")
+        theme.divider(card)
+        state = ttk.Frame(card, style="Panel.TFrame")
+        state.pack(fill="x", pady=(10, 4))
+        self.card_dot = tk.Canvas(state, width=11, height=11, background=theme.SURFACE, highlightthickness=0)
+        self.dot = self.card_dot.create_oval(1, 1, 10, 10, fill=theme.IDLE, outline="")
+        self.card_dot.pack(side="left", padx=(0, 7))
+        self.card_name = tk.StringVar(value=t("card.none"))
+        ttk.Label(state, textvariable=self.card_name, style="Strong.TLabel", wraplength=230).pack(side="left")
+        self.card_label = tk.StringVar(value=t("card.hint.none"))
+        ttk.Label(card, textvariable=self.card_label, style="Muted.TLabel", wraplength=250).pack(anchor="w", fill="x")
+        # Cards found on this computer, as the EdgeTX suite updater lists them; only recognised
+        # radio cards are offered, and one is chosen by itself only when it is the only one.
+        found = ttk.Frame(card, style="Panel.TFrame")
+        found.pack(fill="x", pady=(12, 0))
+        ttk.Label(found, text=t("card.found"), style="Panel.TLabel", wraplength=300).pack(anchor="w")
+        found_row = ttk.Frame(found, style="Panel.TFrame")
+        found_row.pack(fill="x", pady=(3, 0))
+        self.found = ttk.Combobox(found_row, state="readonly")
+        self.found.pack(side="left", fill="x", expand=True)
+        self.found.bind("<<ComboboxSelected>>", lambda _event: self.choose_found())
+        self.scan_button = ttk.Button(found_row, text="\u27f3", width=3, command=self.scan)
+        self.scan_button.pack(side="left", padx=(6, 0))
+        self.found_paths = {}
+        self.choose = ttk.Button(card, text=t("card.choose"), command=self.choose_card, style="Primary.TButton")
+        self.choose.pack(fill="x", pady=(10, 0))
+        # The desktop app's own way to switch an Ethos radio into USB storage mode.
+        self.switch_ethos = ttk.Button(card, text=t("card.switchEthos"), command=self.switch_ethos_storage)
+        if ethos_usb.available():
+            self.switch_ethos.pack(fill="x", pady=(6, 0))
+        self.recovery = ttk.Frame(card, style="Panel.TFrame")
+        ttk.Label(self.recovery, text=t("recovery.title"), style="Strong.TLabel").pack(anchor="w", pady=(12, 2))
+        self.recovery_detail = tk.StringVar()
+        ttk.Label(self.recovery, textvariable=self.recovery_detail, style="Muted.TLabel", wraplength=250).pack(anchor="w")
+        self.resume_button = ttk.Button(self.recovery, text=t("recovery.resume"), command=lambda: self.resume(False), style="Primary.TButton")
+        self.resume_button.pack(fill="x", pady=(8, 0))
+        self.repair_button = ttk.Button(self.recovery, text=t("recovery.repair"), command=lambda: self.resume(True))
+        self.repair_button.pack(fill="x", pady=(5, 0))
+        self.cancel_button = ttk.Button(self.recovery, text=t("recovery.cancel"), command=self.cancel)
+        self.cancel_button.pack(fill="x", pady=(5, 0))
+        # Software packages panel.
+        packages_outer, packages = theme.panel(layout)
+        packages_outer.grid(row=0, column=1, sticky="nsew")
+        head = ttk.Frame(packages, style="Panel.TFrame")
+        head.pack(fill="x")
+        ttk.Label(head, text=t("packages.title"), style="Title.TLabel").pack(side="left")
+        self.source = tk.StringVar(value=self.source_text())
+        ttk.Label(head, textvariable=self.source, style="Muted.TLabel").pack(side="right")
+        theme.divider(packages)
+        self.include_test = tk.BooleanVar(value=False)
+        self.test_toggle = ttk.Checkbutton(packages, text=t("packages.includeTest"),
+                                           variable=self.include_test, command=self.render)
+        self.test_toggle.pack(anchor="w", pady=(8, 2))
+        group = ttk.Frame(packages, style="Panel.TFrame")
+        group.pack(fill="x")
+        group.columnconfigure(0, weight=1)
+        self.rows = []
+        for i, policy in enumerate(catalog.policies.values()):
+            self.rows.append(PackageRow(self, group, i, policy, self.availability))
+        actions = ttk.Frame(packages, style="Panel.TFrame")
+        actions.pack(fill="x", pady=(8, 0))
+        self.install_button = ttk.Button(actions, text=t("packages.install"), command=self.install, style="Primary.TButton")
+        self.install_button.pack(side="right")
+        # Install from a verified local ZIP, folded like the web page's details element.
+        tk.Frame(packages, background=theme.LINE, height=1).pack(fill="x", pady=(12, 6))
+        self.local_open = tk.BooleanVar(value=False)
+        self.local_toggle = ttk.Button(packages, text="▸ " + t("local.title"), style="Link.TButton",
+                                       command=self.toggle_local)
+        self.local_toggle.pack(anchor="w")
+        self.local = ttk.Frame(packages, style="Panel.TFrame")
+        ttk.Label(self.local, text=t("local.text"), style="Muted.TLabel").pack(anchor="w")
+        local_row = ttk.Frame(self.local, style="Panel.TFrame")
+        local_row.pack(fill="x", pady=(6, 0))
+        ttk.Label(local_row, text=t("local.package"), style="Panel.TLabel").pack(side="left", padx=(0, 6))
+        self.local_package = ttk.Combobox(local_row, values=list(catalog.policies), state="readonly", width=20)
+        self.local_package.set(next(iter(catalog.policies)))
+        self.local_package.pack(side="left")
+        self.local_button = ttk.Button(local_row, text=t("local.install"), command=self.install_local, style="Primary.TButton")
+        self.local_button.pack(side="right")
+        # Installation status panel.
+        status_outer, status = theme.panel(bottom, fill="x", pady=(4, 0))
+        ttk.Label(status, text=t("status.title"), style="Title.TLabel").pack(anchor="w")
+        theme.divider(status)
+        self.status = tk.StringVar(value=t("status.ready"))
+        ttk.Label(status, textvariable=self.status, style="Panel.TLabel", wraplength=960).pack(fill="x", pady=(6, 4))
+        self.progress = ttk.Progressbar(status, mode="determinate")
+        self.progress.pack(fill="x")
+        ttk.Label(status, text=t("status.log"), style="Strong.TLabel").pack(anchor="w", pady=(10, 4))
+        self.log = tk.Text(status, height=4, state="disabled", wrap="word", background=theme.SUNKEN, foreground=theme.TEXT,
+                           relief="flat", highlightthickness=1, highlightbackground=theme.LINE, font=("Consolas", 9) if sys.platform == "win32" else ("Menlo", 10) if sys.platform == "darwin" else ("DejaVu Sans Mono", 9))
+        # Packed from the bottom first, so a short window shrinks the log and never hides the button.
+        ttk.Button(status, text=t("status.saveLog"), command=self.save_log).pack(side="bottom", anchor="w", pady=(6, 0))
+        self.log.pack(fill="both", expand=True)
+        ttk.Label(bottom, text=t("app.title") + " " + version_label(), style="PageMuted.TLabel").pack(pady=(4, 8))
+        self.render()
+        if first:
+            root.after(100, self.poll)
+            root.after(200, self.refresh)
+            root.after(400, self.check_for_update)
+            root.after(300, lambda: self.scan(choose_single=True))
+        elif getattr(self, "newer", None):
+            self.show_update(self.newer)
+
+    def check_for_update(self):
+        def run():
+            self.events.put(("update", update_check.check(version_label(), fetch)))
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_update(self, newer):
+        self.newer = newer
+        if newer:
+            self.update_url = newer["url"]
+            self.update_notice.configure(text=t("update.available", version=newer["version"]))
+            self.update_notice.pack(anchor="w", pady=(0, 10), before=self.page_layout)
+
+    def change_language(self):
+        """Rebuild the window in the chosen language; the card and the catalogue stay."""
+        code = next((code for code, name in i18n.languages.items() if name == self.language.get()), "en")
+        if self.busy or code == i18n.current():
+            self.language.set(i18n.languages.get(i18n.current(), "English"))
+            return
+        i18n.load(code, remember=True)
+        if self.development_dialog and not self.development_dialog.closed:
+            self.development_dialog.close()
+        kept = (self.store, self.info, self.pending, self.include_test.get(), self.log.get("1.0", "end-1c"))
+        rows = {row.policy["id"]: (row.selected()["file"] if row.selected() else row.previous_file, row.checked.get(), row.touched)
+                for row in self.rows}
+        local = self.local_package.get()
+        progress = (self.progress["value"], self.progress["maximum"])
+        status = self.status.get()
+        for widget in self.root.winfo_children():
+            widget.destroy()
+        self.__init__(self.root, self.catalog, first=False)
+        self.store, self.info, self.pending = kept[:3]
+        self.include_test.set(kept[3])
+        for row in self.rows:
+            if row.policy["id"] in rows:
+                row.previous_file, checked, row.touched = rows[row.policy["id"]]
+                row.versions.set("")  # the next render takes the kept choice, not the fresh default
+                if row.touched:
+                    row.checked.set(checked)
+        self.local_package.set(local)
+        self.progress.configure(value=progress[0], maximum=progress[1])
+        self.status.set(status)
+        self.source.set(self.source_text())
+        self.log.configure(state="normal")
+        self.log.insert("end", kept[4] + ("\n" if kept[4] else ""))
+        self.log.configure(state="disabled")
+        self.render()
+
+    def source_text(self, count=None):
+        keys = {"GitHub releases": "catalogue.github", "Hosted catalogue": "catalogue.hosted",
+                "Bundled packages": "catalogue.bundled", "Offline catalogue": "catalogue.offline"}
+        name = t(keys[self.catalog.source]) if self.catalog.source in keys else self.catalog.source
+        return name if count is None else name + " | " + t("catalogue.packages", count=count)
+
+    def toggle_local(self):
+        self.local_open.set(not self.local_open.get())
+        if self.local_open.get():
+            self.local.pack(fill="x", pady=(4, 0))
+            self.local_toggle.configure(text="▾ " + t("local.title"))
+        else:
+            self.local.pack_forget()
+            self.local_toggle.configure(text="▸ " + t("local.title"))
+
+    def log_line(self, text):
+        self.log.configure(state="normal")
+        self.log.insert("end", f"[{datetime.now():%H:%M:%S}] {text}\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def save_log(self):
+        path = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text log", "*.txt")])
+        if path:
+            try:
+                Path(path).write_text(self.log.get("1.0", "end-1c"), encoding="utf-8")
+            except OSError as error:
+                messagebox.showerror(t("status.saveLog"), str(error))
+
+    def report(self, phase, done, total, detail):
+        self.events.put(("progress", (phase, done, total, detail)))
+
+    def worker(self, action, callback=None):
+        if self.busy:
+            return
+        self.busy = True
+        self.last_phase = ""
+        self.availability()
+        def execute():
+            try:
+                result = action()
+                self.events.put(("done", (callback, result)))
+            except Exception as error:
+                self.events.put(("error", str(error)))
+        threading.Thread(target=execute, daemon=True).start()
+
+    def poll(self):
+        try:
+            while True:
+                event, value = self.events.get_nowait()
+                if event == "cards":
+                    self.show_found(*value)
+                    continue
+                if event == "update":
+                    self.show_update(value)
+                    continue
+                if event == "installed":
+                    for row in self.rows:
+                        if row.policy["id"] == value:
+                            row.checked.set(False)
+                            row.touched = True
+                    continue
+                if event == "progress":
+                    phase, done, total, detail = value
+                    if phase != self.last_phase:
+                        self.log_line(i18n.phase(phase))
+                        self.last_phase = phase
+                    self.status.set(f"{i18n.phase(phase)} ({done}/{total})" + (f" — {detail}" if detail else ""))
+                    self.progress.configure(maximum=max(1, total), value=done)
+                else:
+                    self.busy = False
+                    if event == "error":
+                        self.status.set(value)
+                        self.log_line(value)
+                        messagebox.showerror(t("app.title"), value)
+                        self.inspect()
+                    else:
+                        callback, result = value
+                        if callback:
+                            callback(result)
+                        self.inspect()
+                    self.availability()
+        except queue.Empty:
+            pass
+        self.root.after(70, self.poll)
+
+    def refresh(self):
+        self.status.set(t("catalogue.loadingGithub"))
+        def refresh_catalogue():
+            try:
+                return self.catalog.refresh(), None
+            except Exception as error:
+                return self.catalog.releases, str(error)
+        def loaded(result):
+            releases, error = result
+            self.source.set(self.source_text(len(releases)))
+            self.log_line(t("catalogue.count", source=self.source_text(), count=len(releases)))
+            if error:
+                self.status.set(t("catalogue.githubUnavailable"))
+                self.log_line(error)
+            else:
+                self.status.set(t("catalogue.updated"))
+            self.render()
+        self.worker(refresh_catalogue, loaded)
+
+    def scan(self, choose_single=False):
+        """Look for radio cards off the UI thread. It only reads, so it also runs while the
+        catalogue loads; choosing the single card found waits until nothing else runs."""
+        self.found.set(t("card.scanning"))
+
+        def run():
+            self.events.put(("cards", (detect.find_cards(), choose_single)))
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_found(self, cards, choose_single):
+        self.found_paths = {f"{path} | {info['system']}" + (f" {info['board']}" if info.get("board") else ""): path
+                            for path, info in cards}
+        self.found["values"] = tuple(self.found_paths)
+        current = next((name for name, path in self.found_paths.items()
+                        if self.store and Path(path).resolve() == self.store.root), "")
+        self.found.set(current or (t("card.noneFound") if not cards else ""))
+        if choose_single and self.store is None and len(cards) == 1:
+            if self.busy:
+                self.root.after(300, lambda: self.show_found(cards, choose_single))
+            else:
+                self.select_card(cards[0][0])
+
+    def choose_found(self):
+        path = self.found_paths.get(self.found.get())
+        if path:
+            self.select_card(path)
+
+    def switch_ethos_storage(self):
+        if self.busy:
+            return
+        if ethos_usb.connected() is False:
+            messagebox.showinfo(t("card.switchEthos"), t("ethos.notConnected"))
+            return
+        self.status.set(t("ethos.waiting"))
+        self.log_line(t("ethos.waiting"))
+        self.worker(lambda: ethos_usb.switch_and_wait(detect.find_cards), self.ethos_switched)
+
+    def ethos_switched(self, path):
+        if path:
+            self.log_line(t("ethos.appeared", path=path))
+            self.select_card(path)
+        else:
+            self.status.set(t("ethos.noDrive"))
+            self.log_line(t("ethos.noDrive"))
+        self.scan()
+
+    def choose_card(self):
+        path = filedialog.askdirectory(title=t("card.chooseTitle"))
+        if path:
+            self.select_card(path)
+
+    def select_card(self, path):
+        if path:
+            try:
+                candidate = CardStore(path)
+                info = recognise(candidate)
+                if info["system"] == "unknown":
+                    raise ValueError(t("card.notCard"))
+                pending = Installer(self.catalog.policies, candidate).pending()
+                self.store, self.info, self.pending = candidate, info, pending
+                for row in self.rows:
+                    row.forget()
+                self.log_line(t("status.selected", path=path, system=info["system"]))
+                self.render()
+            except Exception as error:
+                messagebox.showerror(t("card.choose"), str(error))
+
+    def inspect(self):
+        if not self.store:
+            return
+        try:
+            self.info = recognise(self.store)
+            self.pending = Installer(self.catalog.policies, self.store).pending()
+        except Exception as error:
+            self.status.set(str(error))
+            self.log_line(str(error))
+            self.store, self.info, self.pending = None, None, None
+        self.render()
+
+    def compatible(self, package):
+        return self.info is not None and self.info["system"] == self.catalog.policies[package]["system"]
+
+    def render(self):
+        if self.store and self.info:
+            ready = self.info["system"] != "unknown"
+            self.card_name.set(f"{self.store.root} | {self.info['system']}")
+            details = [f"{t('card.radio')}: {self.info['board']}" if self.info["board"] else "",
+                       f"{t('card.firmware')}: {self.info['firmware']}" if self.info["firmware"] else ""]
+            for package, installed in self.info["packages"].items():
+                details.append(f"{self.catalog.policies[package]['name']}: {installed[0] or t('card.versionUnknown')}" +
+                               (f" | {installed[1]}" if installed[1] else ""))
+            self.card_label.set("\n".join(x for x in details if x) or t("card.hint.ready"))
+            self.card_dot.itemconfigure(self.dot, fill=theme.SUCCESS if ready else theme.WARNING)
+        else:
+            self.card_name.set(t("card.none"))
+            self.card_label.set(t("card.hint.none"))
+            self.card_dot.itemconfigure(self.dot, fill=theme.IDLE)
+        if self.pending:
+            release = self.pending["release"]
+            self.recovery_detail.set(t("recovery.staging" if self.pending["phase"] == "staging" else "recovery.other",
+                                       name=self.catalog.policies[release["packageId"]]["name"], version=release["version"],
+                                       phase=self.pending["phase"]))
+            self.recovery.pack(fill="x")
+        else:
+            self.recovery.pack_forget()
+        for row in self.rows:
+            package = row.policy["id"]
+            installed = self.info["packages"].get(package) if self.info else None
+            row.load(self.catalog.releases, installed, self.compatible(package), self.include_test.get())
+        available = [p for p in self.catalog.policies if self.compatible(p)]
+        self.local_package["values"] = available or list(self.catalog.policies)
+        if available and self.local_package.get() not in available:
+            self.local_package.set(available[0])
+        self.availability()
+
+    def availability(self):
+        if not hasattr(self, "install_button"):
+            return
+        enabled = not self.busy
+        ready = enabled and self.store is not None and self.pending is None
+        for row in self.rows:
+            release = row.selected()
+            row.enable(enabled and not self.pending and (not self.store or self.compatible(row.policy["id"])),
+                       enabled and release is not None and self.catalog.downloadable(release))
+        def state(button, active):
+            button.configure(state="normal" if active else "disabled")
+        state(self.choose, enabled)
+        state(self.scan_button, enabled)
+        state(self.switch_ethos, enabled)
+        self.found.configure(state="readonly" if enabled else "disabled")
+        state(self.refresh_button, enabled)
+        state(self.development_button, enabled)
+        state(self.test_toggle, enabled)
+        state(self.install_button, ready and any(
+            row.checked.get() and self.compatible(row.policy["id"]) and row.selected() and self.catalog.downloadable(row.selected()) for row in self.rows))
+        state(self.local_button, ready)
+        state(self.resume_button, enabled and self.pending is not None)
+        state(self.repair_button, enabled and self.pending is not None and self.pending["phase"] != "complete")
+        state(self.cancel_button, enabled and self.pending is not None and self.pending["phase"] in ("staging", "ready"))
+        self.local_package.configure(state="readonly" if ready else "disabled")
+
+    def confirm(self, title):
+        return messagebox.askyesno(t("app.title"), t("confirm.card", action=title, card=self.store.root))
+
+    def install(self):
+        releases = [row.selected() for row in self.rows if row.checked.get() and self.compatible(row.policy["id"])]
+        releases = [release for release in releases if release]
+        if not releases or not self.confirm(t("confirm.install", list=", ".join(r["asset"] for r in releases))):
+            return
+        installer = Installer(self.catalog.policies, self.store, self.report)
+        def run():
+            packages = []
+            for release in releases:
+                self.report(t("status.downloading"), 0, 1, release["asset"])
+                packages.append((release, self.catalog.download(release)))
+            for release, data in packages:
+                installer.install(release, data)
+                # As on the web page: each package is unticked as soon as it is installed,
+                # so a later failure does not offer it again.
+                self.events.put(("installed", release["packageId"]))
+
+        self.worker(run, lambda _result: self.status.set(t("status.complete")))
+
+    def save_zip(self, row):
+        release = row.selected()
+        if not release:
+            return
+        path = filedialog.asksaveasfilename(initialfile=release["asset"], defaultextension=".zip",
+                                            filetypes=[("ZIP archive", "*.zip")])
+        if path:
+            def save():
+                data = self.catalog.download(release)
+                Path(path).write_bytes(data)
+                return path
+            self.worker(save, lambda result: self.log_line(t("status.savedZip", path=result, sha=release["sha256"])))
+
+    def install_local(self):
+        package = self.local_package.get()
+        if not self.compatible(package):
+            return
+        path = filedialog.askopenfilename(title=t("local.chooseFile"), filetypes=[("ZIP archive", "*.zip")])
+        if not path:
+            return
+        expected = simpledialog.askstring(t("local.install"), t("local.shaPrompt"),
+                                          parent=self.root)
+        if expected and self.confirm(t("confirm.install", list=Path(path).name)):
+            installer = Installer(self.catalog.policies, self.store, self.report)
+            def run():
+                data = read_zip(path)
+                return local_development_release(self.catalog.policies, package, path, data, expected), data
+
+            def verified(result):
+                release, data = result
+                if confirm_translation_warnings(release, self.root):
+                    self.worker(lambda: installer.install(release, data))
+                else:
+                    self.status.set(t("development.cancelled"))
+
+            self.worker(run, verified)
+
+    def resume(self, repair):
+        if not self.pending:
+            return
+        tx = self.pending
+        path = None
+        original = tx["release"]
+        remote = next((release for release in self.catalog.releases if release["packageId"] == original["packageId"]
+                       and release["sha256"] == original["sha256"] and release["size"] == original["size"]
+                       and self.catalog.downloadable(release)), None)
+        source = original.get("sourceBuild")
+        rebuild = source and source["builder"] == DEVELOPMENT_BUILDER and tx["phase"] == "staging"
+        if repair or (tx["phase"] == "staging" and remote is None and not rebuild):
+            path = filedialog.askopenfilename(title=t("confirm.chooseOriginal"), filetypes=[("ZIP archive", "*.zip")])
+            if not path:
+                return
+        detail = t("confirm.resume")
+        if rebuild and not path:
+            detail += "\n" + t("confirm.rebuild", commit=source["commit"])
+        if self.confirm(detail):
+            installer = Installer(self.catalog.policies, self.store, self.report)
+            def run():
+                if path:
+                    data = read_zip(path)
+                elif rebuild:
+                    _, data = download_and_build(self.catalog.policies, original["packageId"],
+                        Branch(source["branch"], source["commit"]), source["language"], self.report)
+                elif tx["phase"] == "staging":
+                    data = self.catalog.download(remote)
+                else:
+                    data = None
+                installer.resume(data)
+            self.worker(run)
+
+    def cancel(self):
+        if self.pending and self.confirm(t("confirm.cancelDesktop")):
+            installer = Installer(self.catalog.policies, self.store, self.report)
+            self.worker(installer.cancel)
+
+    def open_development(self):
+        if self.busy:
+            return
+        if self.development_dialog and not self.development_dialog.closed:
+            self.development_dialog.window.focus_set()
+        else:
+            self.development_dialog = DevelopmentDialog(self)
+    def close(self):
+        if self.busy:
+            messagebox.showinfo(t("app.title"), t("status.wait"))
+        else:
+            self.root.destroy()
+
+
+def single_instance():
+    """Hold an operating-system file lock for the lifetime of the app."""
+    # Named per user, so another account's lock in a shared temp folder neither blocks nor fails this one.
+    user = str(os.getuid()) if hasattr(os, "getuid") else (os.environ.get("USERNAME") or "user")
+    try:
+        handle = open(Path(tempfile.gettempdir()) / f"rotorflight-updater-{user}.lock", "a+b")
+    except OSError as error:
+        raise RuntimeError(f"The updater cannot create its lock file: {error}") from error
+    handle.seek(0, 2)
+    if handle.tell() == 0:
+        handle.write(b"\0")
+        handle.flush()
+    handle.seek(0)
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise RuntimeError("Another Rotorflight Updater is running.")
+    return handle
+
+def main():
+    hosted = next((arg.split("=", 1)[1] for arg in sys.argv[1:] if arg.startswith("--catalog-url=")), os.environ.get("ROTORFLIGHT_CATALOG_URL"))
+    catalogue = Catalogue(catalogue_path(), hosted)
+    i18n.load()
+    root = tk.Tk()
+    try:
+        with single_instance():
+            App(root, catalogue)
+            root.mainloop()
+    except RuntimeError as error:
+        messagebox.showerror(t("app.title"), str(error))
+        root.destroy()
+
+
+if __name__ == "__main__":
+    # Before Tk and the instance lock. A windowed Windows build has no console of its
+    # own; it prints when its output is piped or redirected, as the CI does.
+    if sys.argv[1:] == ["--version"]:
+        print(version_label())
+        raise SystemExit(0)
+    import tls
+    tls.use_system_store()
+    if sys.argv[1:] == ["--check-tls"]:
+        raise SystemExit(tls.check())
+    if len(sys.argv) == 3 and sys.argv[1] in ("--self-test", "--self-test-development"):
+        from self_test import smoke, smoke_development
+        result = Path(sys.argv[2])
+        try:
+            check = smoke_development if sys.argv[1] == "--self-test-development" else smoke
+            check(catalogue_path(), result)
+        except Exception as error:
+            result.write_text(str(error), encoding="utf-8")
+            raise SystemExit(1)
+    else:
+        main()

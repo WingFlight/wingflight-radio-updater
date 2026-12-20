@@ -1,0 +1,66 @@
+name: Build portable desktop bundles
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.server_url == 'https://github.com'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          # The oldest available Ubuntu: the bundle needs at least its glibc.
+          - os: ubuntu-22.04
+            target: linux-x64
+            # Tk needs a display; the Linux runner has none.
+            wrap: xvfb-run -a
+          - os: macos-latest
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      DISPLAY_WRAP: ${{ matrix.wrap }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: npm ci
+      - run: node tools/version.mjs --check
+      - run: npm run build
+      - run: npm run catalog:sync -- --locale=en
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: python -m pip install -r standalone/requirements-build.txt
+      - run: $DISPLAY_WRAP npm run test:desktop
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      # The bundle carries the metadata of every release, not only the English test set.
+      - run: npm run catalog:metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: $DISPLAY_WRAP npm run package:desktop -- --self-test
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: updater-${{ matrix.target }}
+          path: |
+            artifacts/python-desktop-*/rotorflight-updater-*.zip
+            artifacts/python-desktop-*/rotorflight-updater-*.sha256
+          if-no-files-found: error

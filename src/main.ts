@@ -1,0 +1,345 @@
+import type { Catalog, PackageId, Progress, Release } from "./model.js";
+import { validateRelease } from "./catalog.js";
+import { arrayBuffer, isHash, sha256 } from "./hash.js";
+import { canSwitchEthos, switchEthosToStorage } from "./hid.js";
+import { policies, policyFor } from "./policies.js";
+import { emptyHint, preferredRelease, preselected, versionLabel, visibleReleases } from "./selection.js";
+import { language, languages, loadLanguage, phase, t, translatePage } from "./i18n.js";
+import { type CardSession, type CatalogueSource, UpdaterService } from "./service.js";
+
+const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const button = (id: string) => el<HTMLButtonElement>(id);
+const input = (id: string) => el<HTMLInputElement>(id);
+const select = (id: string) => el<HTMLSelectElement>(id);
+const service = new UpdaterService();
+const base = new URL("./", location.href);
+let catalogue: Catalog | null = null;
+let catalogueSource: CatalogueSource = "hosted";
+let session: CardSession | null = null;
+// Busy from the start until the language and the first catalogue load are under way, so a
+// click during start-up cannot swallow that first load.
+let busy = true;
+let catalogueFailed = false;
+const choices = new Map<PackageId, { release: Release; checked: boolean }>();
+const activityLines: string[] = [];
+let lastPhase = "";
+function logActivity(message: string) {
+  activityLines.push("[" + new Date().toLocaleTimeString() + "] " + message);
+  if (activityLines.length > 200) activityLines.shift();
+  const log = el("activity-text"); log.textContent = activityLines.join("\n"); log.scrollTop = log.scrollHeight;
+  button("save-log").disabled = false;
+}
+
+function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+function notice(message: string, error = false) {
+  const box = el("notice"); box.hidden = !message; box.textContent = message;
+  box.classList.toggle("error", error);
+}
+function result(message: string, error = false) {
+  const box = el("result"); box.hidden = !message; box.textContent = message;
+  box.classList.toggle("error", error);
+  if (message) logActivity(message);
+}
+function progress(event: Progress) {
+  if (lastPhase !== event.phase || event.done === 0) { logActivity(phase(event.phase)); lastPhase = event.phase; }
+  const bar = el<HTMLProgressElement>("progress");
+  bar.hidden = false; bar.max = Math.max(1, event.total); bar.value = event.total ? event.done : 0;
+  el("progress-label").textContent = phase(event.phase) + (event.total && event.phase !== "Checking allocation" ? " | " + event.done + " / " + event.total : "");
+  el("progress-file").textContent = event.detail ?? "";
+}
+function finishProgress(message: string) {
+  const bar = el<HTMLProgressElement>("progress"); bar.hidden = false; bar.max = 1; bar.value = 1;
+  el("progress-label").textContent = message; el("progress-file").textContent = "";
+}
+const fileSize = (size: number) => (size / (1024 * 1024)).toFixed(1) + " MiB";
+
+function packageReleases(id: PackageId): Release[] {
+  return (catalogue?.releases ?? []).filter((release) => release.packageId === id);
+}
+
+function compatible(id: PackageId) { return session?.card.system === policyFor(id).system && !session.pending; }
+
+function showCard() {
+  const dot = el("card-dot");
+  dot.classList.toggle("ready", !!session && session.card.system !== "unknown");
+  dot.classList.toggle("warning", session?.card.system === "unknown");
+  el("card-name").textContent = session ? session.label + " | " + session.card.system : t("card.none");
+  el("card-hint").textContent = session ? session.card.system === "unknown" ?
+    t("card.hint.unknown") :
+    t("card.hint.ready") :
+    t("card.hint.none");
+  const details = el("card-details"); details.replaceChildren(); details.hidden = !session || session.card.system === "unknown";
+  const add = (name: string, value: string) => {
+    const term = document.createElement("dt"), description = document.createElement("dd");
+    term.textContent = name; description.textContent = value; details.append(term, description);
+  };
+  if (session?.card.board) add(t("card.radio"), session.card.board);
+  if (session?.card.firmware) add(t("card.firmware"), session.card.firmware);
+  for (const installed of session?.card.packages ?? []) add(policyFor(installed.id).name, (installed.version ?? t("card.versionUnknown")) + (installed.language ? " | " + installed.language : ""));
+  if (session?.card.leftovers.length) add(t("card.previous"), session.card.leftovers.join(", "));
+  const pending = session?.pending;
+  el("recovery").hidden = !pending;
+  if (pending) {
+    el("recovery-detail").textContent = t(pending.phase === "staging" ? "recovery.staging" : "recovery.other",
+      { name: policyFor(pending.release.packageId).name, version: pending.release.version, phase: pending.phase });
+    button("cancel").hidden = pending.phase !== "staging" && pending.phase !== "ready";
+    el("repair-label").hidden = pending.phase === "complete";
+  }
+  el("compatibility").textContent = !window.isSecureContext ? t("card.secure") : service.supported ? t("card.permission") :
+    t("card.noFolderAccess");
+}
+
+function updateAvailability() {
+  button("choose-card").disabled = busy || !service.supported;
+  button("refresh-catalog").disabled = busy;
+  input("include-test").disabled = busy;
+  select("ui-language").disabled = busy;
+  button("switch-ethos").disabled = busy;
+  button("install-selected").disabled = busy || catalogueSource === "bundled-metadata" || !!session?.pending ||
+    ![...choices].some(([id, choice]) => choice.checked && compatible(id));
+  const pending = session?.pending;
+  const remoteAvailable = catalogueSource !== "bundled-metadata" && !!pending && pending.release.channel !== "local" &&
+    catalogue?.releases.some((release) => release.sha256 === pending.release.sha256 && release.packageId === pending.release.packageId);
+  button("resume").disabled = busy || !pending || (pending.phase === "staging" && !remoteAvailable);
+  button("cancel").disabled = busy || !pending;
+  input("repair-file").disabled = busy || !pending;
+  const localCompatible = compatible(select("local-package").value as PackageId);
+  button("install-local").disabled = busy || !localCompatible;
+  for (const control of el("local-form").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")) control.disabled = busy;
+  for (const row of el("packages").querySelectorAll<HTMLElement>(".package")) {
+    const id = row.dataset.package as PackageId;
+    for (const control of row.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>("input, select, button")) {
+      control.disabled = busy || (control instanceof HTMLInputElement && (!compatible(id) || !choices.has(id))) || (control instanceof HTMLButtonElement && (!window.isSecureContext || catalogueSource === "bundled-metadata"));
+    }
+  }
+}
+
+function option(value: string, text: string) {
+  const element = document.createElement("option"); element.value = value; element.textContent = text; return element;
+}
+function field(name: string, element: HTMLElement) {
+  const label = document.createElement("label"); label.textContent = name; label.append(element); return label;
+}
+function renderPackages() {
+  const list = el("packages"); list.replaceChildren();
+  const ids = Object.keys(policies) as PackageId[];
+  for (const id of ids) {
+    if (session && session.card.system !== "unknown" && policyFor(id).system !== session.card.system) {
+      choices.delete(id); continue;
+    }
+    const installed = session?.card.packages.find((p) => p.id === id);
+    const all = packageReleases(id);
+    const includeTest = input("include-test").checked;
+    const available = visibleReleases(all, includeTest);
+    const row = document.createElement("article"); row.className = "package"; row.dataset.package = id;
+    const head = document.createElement("div"); head.className = "package-head";
+    const name = document.createElement("label"), checkbox = document.createElement("input");
+    checkbox.type = "checkbox"; name.append(checkbox, document.createTextNode(policyFor(id).name));
+    const status = document.createElement("span"); status.className = "installed";
+    status.textContent = installed ? t("packages.installed", { version: installed.version ?? t("packages.unknown") }) : session ? t("packages.notInstalled") : policyFor(id).system;
+    head.append(name, status); row.append(head);
+    if (!available.length) {
+      choices.delete(id); checkbox.disabled = true;
+      const explanation = document.createElement("p"); explanation.className = "muted";
+      explanation.textContent = t(emptyHint(all, includeTest));
+      row.append(explanation); list.append(row); continue;
+    }
+    const previous = choices.get(id);
+    const preferred = preferredRelease(available, installed, previous?.release.file)!;
+    let choice = { release: preferred, checked: preselected(installed, previous?.checked) };
+    choices.set(id, choice);
+    checkbox.checked = choice.checked;
+    checkbox.addEventListener("change", () => { choice.checked = checkbox.checked; updateAvailability(); });
+    const versions = document.createElement("select"), languages = document.createElement("select");
+    versions.dataset.field = "version"; languages.dataset.field = "language";
+    const groups = new Map<string, Release[]>();
+    for (const release of available) {
+      const entries = groups.get(release.tag) ?? []; entries.push(release); groups.set(release.tag, entries);
+    }
+    const metadata = document.createElement("span"), download = document.createElement("button");
+    download.type = "button"; download.textContent = t("packages.download"); download.className = "secondary";
+    const changeLanguage = () => {
+      choice.release = groups.get(versions.value)!.find((release) => release.language === languages.value)!;
+      metadata.textContent = fileSize(choice.release.size) + (choice.release.channel === "release" ? "" : " | " + t("packages.testVersion"));
+    };
+    const changeVersion = () => {
+      const releases = groups.get(versions.value)!;
+      const language = choice.release.language;
+      languages.replaceChildren();
+      for (const release of releases) languages.append(option(release.language, release.language === "all" ? t("packages.languageAll") : release.language));
+      languages.value = releases.find((release) => release.language === language)?.language ??
+        releases.find((release) => release.language === "en")?.language ?? releases[0].language;
+      changeLanguage();
+    };
+    for (const [tag, entries] of groups) versions.append(option(tag, versionLabel(entries[0], { candidate: t("packages.candidate"), snapshot: t("packages.snapshot") })));
+    versions.value = preferred.tag;
+    versions.addEventListener("change", changeVersion); languages.addEventListener("change", changeLanguage);
+    changeVersion();
+    download.addEventListener("click", () => void runAction(async () => {
+      progress({ phase: t("status.downloading"), done: 0, total: 1 });
+      const { bytes, verifiedBy } = await service.download(choice.release, base);
+      const url = URL.createObjectURL(new Blob([arrayBuffer(bytes)], { type: "application/zip" }));
+      const anchor = document.createElement("a"); anchor.href = url; anchor.download = choice.release.asset; anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      finishProgress(t("status.zipReady"));
+      result("SHA-256 " + choice.release.sha256 + " | " + t(verifiedBy === "github" ? catalogueSource === "github" ? "verify.githubDigest" : "verify.githubAndCatalogue" : "verify.catalogueOnly"));
+    }));
+    const fields = document.createElement("div"); fields.className = "fields";
+    fields.append(field(t("packages.version"), versions), field(t("packages.language"), languages));
+    const footer = document.createElement("div"); footer.className = "package-footer"; footer.append(metadata, download);
+    row.append(fields, footer); list.append(row);
+  }
+  updateAvailability();
+}
+
+async function refreshCard() {
+  if (session) session = await service.inspect();
+  showCard(); renderPackages();
+}
+
+async function runAction(work: () => Promise<void>) {
+  if (busy) return;
+  busy = true; updateAvailability(); result("");
+  try { await work(); }
+  catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") result(t("status.cancelled"));
+    else {
+      result(errorText(error), true);
+      el<HTMLProgressElement>("progress").hidden = true;
+      el("progress-label").textContent = t("status.stopped");
+      if (session) {
+        try { await refreshCard(); } catch (reason) { notice(t("status.cardUnreadable", { error: errorText(reason) }), true); }
+      }
+    }
+  } finally { busy = false; updateAvailability(); }
+}
+
+function catalogueLabel() {
+  return t({ github: "catalogue.github", hosted: "catalogue.hosted", bundled: "catalogue.bundled", "bundled-metadata": "catalogue.offline" }[catalogueSource]);
+}
+function showCatalogueState() {
+  el("catalog-state").textContent = catalogue ? catalogueLabel() + " | " + new Date(catalogue.generatedAt).toLocaleDateString(language()) :
+    catalogueFailed ? t("catalogue.unavailable") : t("packages.loading");
+}
+
+async function loadCatalogue() {
+  try {
+    const loaded = await service.loadCatalog(base);
+    catalogueFailed = false;
+    catalogue = loaded.catalogue;
+    catalogueSource = loaded.source;
+    const label = catalogueLabel();
+    showCatalogueState();
+    logActivity(t("catalogue.count", { source: label, count: catalogue.releases.length }));
+    notice(catalogueSource === "bundled-metadata" ? t("catalogue.githubUnavailable") : "");
+  } catch (error) {
+    catalogueFailed = !catalogue;
+    el("catalog-state").textContent = catalogue ? t("catalogue.usingLoaded") : t("catalogue.unavailable");
+    notice(t("catalogue.loadFailed", { error: errorText(error) }), true);
+  }
+  renderPackages();
+}
+
+async function installSelected() {
+  const selected = [...choices].filter(([id, choice]) => compatible(id) && choice.checked).map(([, choice]) => choice.release);
+  if (!selected.length) throw new Error(t("error.selectPackage"));
+  if (!window.confirm(t("confirm.installSelected", { list: selected.map((release) => policyFor(release.packageId).name + " " + release.version).join(", "), card: session!.label }))) return;
+  const verified: string[] = [];
+  for (const release of selected) {
+    progress({ phase: t("status.downloadingAsset", { asset: release.asset }), done: 0, total: 1 });
+    const { bytes, verifiedBy } = await service.download(release, base);
+    verified.push(release.asset + " (" + t(verifiedBy === "github" ? catalogueSource === "github" ? "verify.shortGithub" : "verify.shortBoth" : "verify.shortCatalogue") + ")");
+    await service.install(release, bytes, progress);
+    const choice = choices.get(release.packageId); if (choice) choice.checked = false;
+    await refreshCard();
+  }
+  finishProgress(t("status.complete"));
+  result(t("status.installed", { count: selected.length, list: verified.join(", ") }));
+}
+
+async function installLocal() {
+  const file = input("local-file").files?.[0];
+  const expected = input("local-sha").value.trim().toLowerCase();
+  if (!file || !isHash(expected)) throw new Error(t("error.zipAndHash"));
+  if (file.size > 128 * 1024 * 1024) throw new Error(t("error.zipSize"));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (await sha256(bytes) !== expected) throw new Error(t("error.hashMismatch"));
+  const id = select("local-package").value as PackageId;
+  const official = catalogue?.releases.find((release) => release.packageId === id && release.sha256 === expected && release.size === file.size);
+  const release = official ?? validateRelease({ packageId: id, tag: "local", version: input("local-version").value.trim(),
+    language: input("local-language").value.trim().toLowerCase(), channel: "local", asset: file.name, file: "", size: file.size, sha256: expected });
+  if (!compatible(id)) throw new Error(t("error.wrongCard"));
+  if (!window.confirm(t("confirm.installOn", { name: policyFor(id).name, version: release.version, card: session!.label }))) return;
+  await service.install(release, bytes, progress);
+  await refreshCard(); finishProgress(t("status.complete")); result(t("local.done"));
+}
+
+async function resume(file?: File) {
+  const tx = session?.pending;
+  if (!tx) throw new Error(t("error.noInterrupted"));
+  let bytes: Uint8Array | undefined;
+  if (file) {
+    if (file.size !== tx.release.size) throw new Error(t("error.exactOriginal"));
+    bytes = new Uint8Array(await file.arrayBuffer());
+  } else if (tx.phase === "staging") {
+    const original = catalogue?.releases.find((release) => release.packageId === tx.release.packageId && release.sha256 === tx.release.sha256);
+    if (!original) throw new Error(t("error.originalUnavailable"));
+    const downloaded = await service.download(original, base); bytes = downloaded.bytes;
+  }
+  await service.resume(bytes, progress);
+  await refreshCard(); finishProgress(t("status.recovered")); result(t("status.recoveredText"));
+}
+
+for (const policy of Object.values(policies)) select("local-package").append(option(policy.id, policy.name));
+input("local-language").value = "en";
+select("local-package").addEventListener("change", () => {
+  input("local-language").value = select("local-package").value === "lua-scripts" ? "all" : "en";
+  updateAvailability();
+});
+button("choose-card").addEventListener("click", () => void runAction(async () => {
+  const chosen = await service.select();
+  if (chosen) { session = chosen; choices.clear(); showCard(); renderPackages(); }
+}));
+button("refresh-catalog").addEventListener("click", () => void runAction(loadCatalogue));
+input("include-test").addEventListener("change", renderPackages);
+button("install-selected").addEventListener("click", () => void runAction(installSelected));
+el<HTMLFormElement>("local-form").addEventListener("submit", (event) => { event.preventDefault(); void runAction(installLocal); });
+button("resume").addEventListener("click", () => void runAction(() => resume()));
+input("repair-file").addEventListener("change", () => {
+  const file = input("repair-file").files?.[0]; if (file) void runAction(() => resume(file));
+  input("repair-file").value = "";
+});
+button("cancel").addEventListener("click", () => void runAction(async () => {
+  if (!window.confirm(t("confirm.discard"))) return;
+  await service.cancel(); await refreshCard(); finishProgress(t("status.prepCancelled"));
+}));
+button("switch-ethos").hidden = !canSwitchEthos();
+button("switch-ethos").addEventListener("click", () => void runAction(async () => {
+  if (await switchEthosToStorage()) result(t("status.ethosSent"));
+}));
+button("save-log").addEventListener("click", () => {
+  const url = URL.createObjectURL(new Blob([activityLines.join("\n") + "\n"], { type: "text/plain" }));
+  const anchor = document.createElement("a"); anchor.href = url; anchor.download = "rotorflight-updater-log.txt"; anchor.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+});
+await loadLanguage(base).catch((error) => console.error(error));
+const languageSelect = select("ui-language");
+for (const [code, name] of Object.entries(languages)) languageSelect.append(option(code, name));
+languageSelect.value = language();
+// An action like any other: it cannot overlap an installation or another switch. It
+// re-labels the page and keeps every choice.
+languageSelect.addEventListener("change", () => void runAction(async () => {
+  const ready = el("progress-label").textContent === t("status.ready");
+  await loadLanguage(base, languageSelect.value);
+  translatePage(); showCard(); renderPackages(); showCatalogueState();
+  if (ready) el("progress-label").textContent = t("status.ready");
+}).then(() => { languageSelect.value = language(); }));
+translatePage();
+el("progress-label").textContent = t("status.ready");
+showCard(); renderPackages();
+busy = false;
+void runAction(loadCatalogue);
+// Installable as an app; the worker keeps its own copy of the catalogue for offline use.
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("./service-worker.js").catch((error) => logActivity(t("status.offlineUnavailable", { error: errorText(error) })));
+}
