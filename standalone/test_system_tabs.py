@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import i18n
 from app import App, catalogue_path
-from core import Catalogue
+from core import CardStore, Catalogue, recognise
 from self_test import EDGE_CARD, ETHOS_CARD, populate
 
 
@@ -60,7 +60,6 @@ class SystemTabs(Window):
     def test_a_chosen_tab_shows_its_packages_and_is_remembered(self):
         self.app.choose_tab("Ethos")
         self.assertEqual(self.shown(), ["ethos-suite"])
-        self.assertEqual(list(self.app.local_package["values"]), ["ethos-suite"])
         self.assertEqual(i18n.setting("systemTab"), "Ethos")
         self.assertEqual(i18n.setting("language"), "en", "the other settings are kept")
         for widget in self.root.winfo_children():
@@ -136,13 +135,11 @@ class TabsWithCard(Window):
         self.assertFalse(suite.checked.get(), "and so is the untick")
         self.assertEqual(str(self.app.install_button["state"]), "normal")
 
-    def test_the_local_zip_package_is_one_of_the_open_tab(self):
-        self.app.local_package.set("lua-scripts")
+    def test_a_local_zip_is_taken_on_the_tab_of_the_card(self):
+        self.assertFalse(hasattr(self.app, "local_package"), "the package of a local ZIP is detected, not chosen")
         self.app.choose_tab("Ethos")
-        self.assertEqual(self.app.local_package.get(), "ethos-suite")
-        self.assertEqual(str(self.app.local_button["state"]), "disabled", "an EdgeTX card takes no Ethos ZIP")
+        self.assertEqual(str(self.app.local_button["state"]), "disabled", "an EdgeTX card takes no ZIP on the Ethos tab")
         self.app.choose_tab("EdgeTX")
-        self.assertIn(self.app.local_package.get(), ("edgetx-suite", "lua-scripts"))
         self.assertEqual(str(self.app.local_button["state"]), "normal")
 
     def test_the_tabs_are_reached_and_opened_by_keyboard(self):
@@ -164,6 +161,92 @@ class TabsWithCard(Window):
         edgetx.event_generate("<space>")
         self.root.update()
         self.assertEqual(self.app.system_tab.get(), "EdgeTX")
+
+
+
+class SourceTabs(Window):
+    """Download | Local ZIP below the system tabs: the same rule as the web page."""
+    def source(self):
+        return "local" if self.app.local.winfo_manager() else "download" if self.app.download.winfo_manager() else None
+
+    def test_download_is_first_and_each_tab_shows_its_own_panel(self):
+        self.assertEqual([str(button["text"]) for button in self.app.source_buttons.values()], ["Download", "Local ZIP"])
+        self.assertEqual((self.app.source_tab.get(), self.source()), ("download", "download"))
+        self.app.source_buttons["local"].invoke()
+        self.assertEqual((self.app.source_tab.get(), self.source()), ("local", "local"))
+        self.assertFalse(self.app.download.winfo_manager(), "the package list is hidden on Local ZIP")
+        self.app.source_buttons["download"].invoke()
+        self.assertEqual(self.source(), "download")
+
+    def test_the_choice_is_kept_per_system_tab_and_remembered(self):
+        self.app.source_buttons["local"].invoke()
+        self.app.choose_tab("Ethos")
+        self.assertEqual(self.source(), "download", "the Ethos tab keeps its own choice")
+        self.app.choose_tab("EdgeTX")
+        self.assertEqual(self.source(), "local")
+        self.assertEqual(i18n.setting("sourceTabs"), {"EdgeTX": "local", "Ethos": "download"})
+        for widget in self.root.winfo_children():
+            widget.destroy()
+        self.app = self.open()
+        self.assertEqual((self.app.system_tab.get(), self.source()), ("EdgeTX", "local"))
+        self.app.choose_tab("Ethos")
+        self.assertEqual(self.source(), "download")
+
+    def test_a_language_change_keeps_the_choice(self):
+        self.app.source_buttons["local"].invoke()
+        self.app.language.set("Deutsch")
+        self.app.change_language()
+        self.assertEqual([str(button["text"]) for button in self.app.source_buttons.values()], ["Download", "Lokale ZIP"])
+        self.assertEqual(self.source(), "local")
+
+    def test_the_source_tabs_are_reached_and_opened_by_keyboard(self):
+        self.root.deiconify()
+        download, local = self.app.source_buttons["download"], self.app.source_buttons["local"]
+        self.assertTrue(int(str(download["takefocus"])) and int(str(local["takefocus"])))
+        download.focus_force()
+        self.root.update()
+        download.event_generate("<Right>")
+        self.root.update()
+        self.assertIs(self.root.focus_get(), local)
+        self.assertEqual(self.source(), "download", "moving the focus opens nothing")
+        local.event_generate("<Return>")
+        self.root.update()
+        self.assertEqual(self.source(), "local")
+        local.event_generate("<End>")
+        self.root.update()
+        self.assertIs(self.root.focus_get(), local)
+        local.event_generate("<Home>")
+        self.root.update()
+        self.assertIs(self.root.focus_get(), download)
+        download.event_generate("<space>")
+        self.root.update()
+        self.assertEqual(self.source(), "download")
+        self.assertEqual(self.app.system_tab.get(), "EdgeTX", "the system tab is not touched")
+
+    def test_both_install_buttons_are_in_view_in_the_default_window(self):
+        card = tempfile.TemporaryDirectory()
+        self.addCleanup(card.cleanup)
+        populate(Path(card.name), EDGE_CARD)
+        self.app.store = CardStore(card.name)
+        self.app.info = recognise(self.app.store)
+        self.root.deiconify()
+        self.root.geometry("1100x880")
+        self.app.render()
+        bottom = lambda widget: widget.winfo_rooty() + widget.winfo_height()
+        for source, button in (("download", self.app.install_button), ("local", self.app.local_button)):
+            with self.subTest(source=source):
+                self.app.source_buttons[source].invoke()
+                self.root.update()
+                self.assertTrue(button.winfo_ismapped())
+                self.assertLessEqual(bottom(button), self.root.winfo_rooty() + self.root.winfo_height())
+
+    def test_disabled_while_busy(self):
+        self.app.busy = True
+        self.app.availability()
+        self.assertEqual({str(button["state"]) for button in self.app.source_buttons.values()}, {"disabled"})
+        self.app.busy = False
+        self.app.availability()
+        self.assertEqual({str(button["state"]) for button in self.app.source_buttons.values()}, {"normal"})
 
 
 if __name__ == "__main__":

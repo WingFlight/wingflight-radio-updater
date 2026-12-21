@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { serveSite } from "../tools/serve-site.mjs";
 import { sha256 } from "../dist/app/hash.js";
-import { luaFiles, localRelease, zipFiles } from "./fixtures.mjs";
+import { ethosFiles, luaFiles, localRelease, suiteFiles, zipFiles } from "./fixtures.mjs";
 
 const channel = process.argv[2] ?? "chrome";
 const quick = process.argv.includes("--quick");
@@ -138,7 +138,7 @@ try {
   check(tabBoxes.map(([name]) => name).join() === "EdgeTX,Ethos" && tabBoxes[0][1] === tabBoxes[1][1], "the two tabs are alike and in alphabetical order");
   await tab(fallback.page, "Ethos").click();
   check(await selected(fallback.page) === "Ethos" && JSON.stringify(await rows(fallback.page)) === '["ethos-suite"]' &&
-    JSON.stringify(await fallback.page.locator("#local-package option").allTextContents()) === '["RFSuite for Ethos"]', "a click on Ethos shows the Ethos package only, also for a local ZIP");
+    await fallback.page.locator("#local-package").count() === 0, "a click on Ethos shows the Ethos package only; a local ZIP has no package to choose");
   await fallback.page.reload();
   await fallback.page.waitForFunction(() => !document.querySelector("#catalog-state").textContent.includes("Loading"));
   check(await selected(fallback.page) === "Ethos", "the chosen tab is remembered");
@@ -156,6 +156,37 @@ try {
   await fallback.page.keyboard.press("ArrowLeft");
   await fallback.page.keyboard.press(" ");
   check(await selected(fallback.page) === "Ethos", "Space opens the focused tab");
+  // Below them, Download | Local ZIP: the same tab pattern, Download first, kept per system tab.
+  const source = (page) => page.locator("#source-tabs [aria-selected=true]").evaluate((item) => item.dataset.source);
+  const panels = (page) => page.evaluate(() => [document.querySelector("#source-download").hidden, document.querySelector("#source-local").hidden].join());
+  check(JSON.stringify(await fallback.page.locator("#source-tabs [role=tab]").allTextContents()) === '["Download","Local ZIP"]' &&
+    await source(fallback.page) === "download" && await panels(fallback.page) === "false,true" &&
+    await fallback.page.locator("#local-panel").count() === 0, "Download | Local ZIP below the system tabs, Download open first, the local ZIP no longer folded");
+  await fallback.page.locator("#tab-local").click();
+  check(await source(fallback.page) === "local" && await panels(fallback.page) === "true,false" &&
+    await fallback.page.locator("#local-form").isVisible() && await fallback.page.locator("#install-selected").isHidden(),
+    "Local ZIP shows the local-ZIP form only");
+  await tab(fallback.page, "EdgeTX").click();
+  check(await source(fallback.page) === "download", "the other system tab keeps its own choice");
+  await tab(fallback.page, "Ethos").click();
+  check(await source(fallback.page) === "local", "and the first one its own");
+  await fallback.page.reload();
+  await fallback.page.waitForFunction(() => !document.querySelector("#catalog-state").textContent.includes("Loading"));
+  check(await selected(fallback.page) === "Ethos" && await source(fallback.page) === "local" && await panels(fallback.page) === "true,false",
+    "the chosen source tab is remembered");
+  await fallback.page.locator("#tab-local").focus();
+  await fallback.page.keyboard.press("ArrowLeft");
+  check(await focused() === "Download" && await source(fallback.page) === "local", "the arrow keys move the focus between the source tabs without opening one");
+  await fallback.page.keyboard.press("Enter");
+  check(await source(fallback.page) === "download" && await selected(fallback.page) === "Ethos", "Enter opens the focused source tab, the system tab stays");
+  await fallback.page.keyboard.press("End");
+  const sourceEnd = await focused();
+  await fallback.page.keyboard.press("Home");
+  check(sourceEnd === "Local ZIP" && await focused() === "Download", "End and Home move to the last and the first source tab");
+  await fallback.page.keyboard.press("ArrowRight");
+  await fallback.page.keyboard.press(" ");
+  check(await source(fallback.page) === "local", "Space opens the focused source tab");
+  await fallback.page.locator("#tab-download").click();
   // Taken from the catalogue: the check holds whether or not a package has a release yet.
   for (const id of ["edgetx-suite", "lua-scripts", "ethos-suite"]) {
     await tab(fallback.page, id === "ethos-suite" ? "Ethos" : "EdgeTX").click();
@@ -344,7 +375,8 @@ try {
   await edge.page.locator("#install-selected").click();
   await edge.page.waitForFunction(() => !document.querySelector("#status-bar").hidden && document.querySelector("#status-bar-label").textContent !== "", undefined, { polling: "raf", timeout: 60_000 });
   check(true, "status bar shows the step while the status panel is out of view");
-  check(await tab(edge.page, "Ethos").isDisabled() && await tab(edge.page, "EdgeTX").isDisabled(), "the tabs are disabled while an action runs");
+  check(await tab(edge.page, "Ethos").isDisabled() && await tab(edge.page, "EdgeTX").isDisabled() &&
+    await edge.page.locator("#tab-download").isDisabled() && await edge.page.locator("#tab-local").isDisabled(), "the tabs and the source tabs are disabled while an action runs");
   const installed = await waitOperation(edge.page);
   check(await edge.page.locator("#status-bar").isHidden(), "status bar hidden once the action is over");
   const installLog = await edge.page.locator("#activity-text").textContent();
@@ -383,6 +415,52 @@ try {
   check((await waitOperation(edge.page)).includes("Recovery") && await edge.page.locator("#recovery").isHidden(), "UI resumes interrupted application without download");
   check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.1.0"), "recovered package version verified");
 
+  // A FAT card under Windows refused a file call with InvalidStateError for a moment after the file
+  // was written. Chrome's own getFile() is made to refuse the first N calls for one file after each
+  // write (on this card, real OPFS handles): the store retries up to three times and says so in the
+  // page's activity log.
+  const settling = async (count, error = "InvalidStateError") => {
+    const before = (await edge.page.locator("#activity-text").textContent()).length;
+    const outcome = await edge.page.evaluate(async ({ release, data, count, error }) => {
+    const { BrowserCardStore, setRetryPauses } = await import("/app/browser-store.js");
+    const { installPackage, resumeInstallation, pendingTransaction } = await import("/app/transaction.js");
+    setRetryPauses([0, 0, 0]);
+    const proto = FileSystemFileHandle.prototype, getFile = proto.getFile, createWritable = proto.createWritable;
+    let left = 0, refused = 0;
+    proto.createWritable = async function (...args) {
+      const stream = await createWritable.apply(this, args), close = stream.close.bind(stream), name = this.name;
+      stream.close = async () => { await close(); if (name === "test.lua") left = count; };
+      return stream;
+    };
+    proto.getFile = async function () {
+      if (this.name === "test.lua" && left > 0) { left--; refused++; throw new DOMException("An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.", error); }
+      return getFile.call(this);
+    };
+    const store = new BrowserCardStore(await navigator.storage.getDirectory());
+    let failure = null, resumed = false;
+    try { await installPackage(store, release, new Uint8Array(data)); }
+    catch (reason) { failure = reason.name + ": " + reason.message; }
+    finally { proto.getFile = getFile; proto.createWritable = createWritable; setRetryPauses([100, 300, 1000]); }
+    if (failure && await pendingTransaction(store)) { await resumeInstallation(store, new Uint8Array(data)); resumed = !await pendingTransaction(store); }
+    return { failure, refused, resumed };
+    }, { release: localRelease("lua-scripts", settleZip(count, error), "1.1.9"), data: Array.from(settleZip(count, error)), count, error });
+    const log = (await edge.page.locator("#activity-text").textContent()).slice(before).split("\n");
+    return { ...outcome, retries: log.map((line) => line.replace(/^\[.*?\] /, "")).filter((line) => line.startsWith("Retrying ")) };
+  };
+  // Each run brings other bytes for the file, so it is written (and refused) again.
+  const settleZip = (count, error) => zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.1.9"', "SCRIPTS/RF2/MSP/test.lua": "settled code " + count + error });
+  let settled = await settling(1);
+  check(!settled.failure && settled.refused > 0 && settled.retries.length === settled.refused &&
+    settled.retries.includes("Retrying read RFUPDATE/staging/SCRIPTS/RF2/MSP/test.lua: Chrome refused it with InvalidStateError (attempt 1 of 3)") &&
+    await read(edge.page, "SCRIPTS/RF2/MSP/test.lua") === "settled code 1InvalidStateError", "a file Chrome refuses once after each write is read on a retry, logged");
+  settled = await settling(3);
+  check(!settled.failure && settled.retries.some((line) => line.endsWith("(attempt 3 of 3)")), "refused three times after a write, the file is still installed");
+  settled = await settling(4);
+  check(settled.failure?.startsWith("InvalidStateError: An operation that depends on state cached") && settled.retries.length === 3 && settled.resumed &&
+    await read(edge.page, "SCRIPTS/RF2/MSP/test.lua") === "settled code 4InvalidStateError", "refused four times, the installation stops with the error and Resume finishes it");
+  settled = await settling(1, "NotReadableError");
+  check(settled.failure?.startsWith("NotReadableError") && settled.retries.length === 0 && settled.refused === 1, "any other DOMException is not retried");
+
   const en = JSON.parse(await readFile(new URL("../i18n/en.json", import.meta.url), "utf8"));
   // One local ZIP through the form: the SHA-256 field may stay empty, the version is read from the ZIP.
   const installLocal = async (bytes, sha = "", name = "local.zip") => {
@@ -395,7 +473,21 @@ try {
       warning: await edge.page.locator("#local-found").evaluate((box) => box.classList.contains("warning")),
       error: await edge.page.locator("#result").evaluate((box) => box.classList.contains("error")) };
   };
-  await edge.page.locator("#local-panel summary").click();
+  // On a 1366x768 laptop screen both install buttons are in view from the top of the page, with
+  // the releases listed (test versions off, the default).
+  const size = edge.page.viewportSize();
+  const testShown = await edge.page.locator("#include-test").isChecked();
+  await edge.page.locator("#include-test").setChecked(false);
+  await edge.page.setViewportSize({ width: 1366, height: 768 });
+  await edge.page.evaluate(() => window.scrollTo(0, 0));
+  const inView = (id) => edge.page.locator("#" + id).evaluate((item) => { const box = item.getBoundingClientRect(); return box.bottom > box.top && box.bottom <= window.innerHeight; });
+  const downloadInView = await inView("install-selected");
+  await edge.page.locator("#tab-local").click();
+  check(downloadInView && await inView("install-local"), "at 1366x768 the install button of each source tab is in view");
+  await edge.page.setViewportSize(size);
+  await edge.page.locator("#tab-download").click();
+  await edge.page.locator("#include-test").setChecked(testShown);
+  await edge.page.locator("#tab-local").click();
   check(await edge.page.locator("#local-version").count() === 0 && await edge.page.locator("#local-language").count() === 0,
     "the local ZIP form has no Version or Language field");
   check(!(await edge.page.locator("#local-sha").evaluate((field) => field.required)) &&
@@ -404,7 +496,6 @@ try {
     (await (async () => { const v = "sha256:" + "a".repeat(64); await edge.page.locator("#local-sha").fill(v);
       const got = await edge.page.locator("#local-sha").inputValue(); await edge.page.locator("#local-sha").fill(""); return got === v; })()),
     "a SHA-256 pasted with GitHub's sha256: prefix is not cut off by the field");
-  await edge.page.locator("#local-package").selectOption("lua-scripts");
   const localBytes = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.2.0"' });
   await edge.page.locator("#debug-log").check();
   let local = await installLocal(localBytes, await sha256(localBytes));
@@ -416,8 +507,10 @@ try {
     /place SCRIPTS\/RF2\/rf2\.lua: (moved|copied)/.test(steps) && /Verifying installation: \d+ files \| \d+ ms/.test(steps) &&
     /Cleanup: \d+ temporary files/.test(steps), "the debug log names every step of an installation with its file or count and duration");
   check(!local.error && local.message.includes("Local ZIP verified"), "local ZIP verifies and installs through form");
-  check(local.found === "Version: 1.2.0\n" + en["local.checkChecksum"] && edge.page.dialogs[0].includes("Rotorflight Lua Scripts 1.2.0"),
-    "the version read from the ZIP is shown before the confirmation and named in it");
+  check(local.found === "Package: Rotorflight Lua Scripts\nVersion: 1.2.0\n" + en["local.checkChecksum"] && edge.page.dialogs[0].includes("Rotorflight Lua Scripts 1.2.0"),
+    "the package detected and the version read from the ZIP are shown before the confirmation and named in it");
+  check(steps.includes("Local ZIP: no published release matches") && steps.includes("Local ZIP: layout candidates: lua-scripts") &&
+    steps.includes("Local ZIP: package lua-scripts (layout)"), "the debug log names each step of the package detection");
   check(await read(edge.page, "SCRIPTS/RF2/settings.lua") === "pilot RF2 settings", "settings preserved through recovery and local ZIP");
 
   local = await installLocal(localBytes, "0".repeat(64));
@@ -429,7 +522,7 @@ try {
   edge.page.answerDialog = (dialog) => dialog.dismiss();
   local = await installLocal(unknownBytes);
   check(edge.page.dialogs.length === 1 && edge.page.dialogs[0].startsWith(en["local.unverified"]) && local.warning &&
-    local.found === "Version: 9.9.9\n" + en["local.unverified"], "an empty SHA-256 and no published release: the warning, then a confirmation");
+    local.found === "Package: Rotorflight Lua Scripts\nVersion: 9.9.9\n" + en["local.unverified"], "an empty SHA-256 and no published release: the warning, then a confirmation");
   check(local.message === en["local.cancelled"] && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.2.0") &&
     await read(edge.page, "RFUPDATE/transaction.json") === null, "cancelled there, nothing is installed");
   edge.page.answerDialog = undefined;
@@ -443,7 +536,7 @@ try {
   const publishedBytes = new Uint8Array(await (await fetch(url + published.file)).arrayBuffer());
   local = await installLocal(publishedBytes, "", "renamed.zip");
   check(!local.error && local.message.includes("Local ZIP verified") && local.found.includes(en["local.checkOfficial"]) &&
-    local.found.startsWith("Version: " + published.version) && !edge.page.dialogs[0].includes(en["local.unverified"]),
+    local.found.startsWith("Package: Rotorflight Lua Scripts\nVersion: " + published.version) && !edge.page.dialogs[0].includes(en["local.unverified"]),
     "an empty SHA-256 and a published release: treated as that release, without the warning");
   check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes(published.version), "the published release is on the card");
   check(await edge.page.locator("#local-found details.release-notes").count() === 1, "a local ZIP that is a published release shows that release's notes");
@@ -451,10 +544,61 @@ try {
   const noVersion = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": "return {}" });
   edge.page.answerDialog = (dialog) => dialog.dismiss();
   local = await installLocal(noVersion, await sha256(noVersion));
-  check(local.found.startsWith("Version: unknown") && edge.page.dialogs[0].includes("Rotorflight Lua Scripts unknown"),
+  check(local.found.startsWith("Package: Rotorflight Lua Scripts\nVersion: unknown") && edge.page.dialogs[0].includes("Rotorflight Lua Scripts unknown"),
     "a package that names no version is shown as unknown");
   await edge.page.locator("#local-sha").fill("a");
   check(await edge.page.locator("#local-found").isHidden(), "a changed checksum clears what was found for the earlier one");
+  // The package comes from the ZIP: a suite ZIP is the suite, with no package chosen anywhere.
+  local = await installLocal(zipFiles(suiteFiles));
+  check(local.found.startsWith("Package: RFSuite for EdgeTX\nVersion: 1.0.0") && edge.page.dialogs[0].includes("RFSuite for EdgeTX 1.0.0") &&
+    local.message === en["local.cancelled"], "a suite ZIP is detected as RFSuite for EdgeTX");
+  const refusedLocal = async (bytes, text, label) => {
+    const before = await read(edge.page, "SCRIPTS/RF2/rf2.lua");
+    local = await installLocal(bytes);
+    check(local.error && local.message === text && edge.page.dialogs.length === 0 && await edge.page.locator("#local-found").isHidden() &&
+      await read(edge.page, "RFUPDATE/transaction.json") === null && await read(edge.page, "SCRIPTS/RF2/rf2.lua") === before, label);
+  };
+  await refusedLocal(zipFiles(ethosFiles), en["error.localOtherTab"].replace("{name}", "RFSuite for Ethos").replace("{system}", "Ethos"),
+    "an Ethos ZIP on the EdgeTX tab is refused with the tab it belongs to, before any question, nothing written");
+  await refusedLocal(zipFiles({ "README.md": "x", "docs/a.txt": "y" }), en["error.localUnknown"]
+    .replace("{packages}", "RFSuite for EdgeTX, Rotorflight Lua Scripts, RFSuite for Ethos").replace("{found}", "README.md, docs"),
+    "a ZIP that is no known package is refused naming what it holds");
+  await refusedLocal(zipFiles({ ...suiteFiles, ...luaFiles }), en["error.localAmbiguous"].replace("{packages}", "RFSuite for EdgeTX, Rotorflight Lua Scripts"),
+    "a ZIP that matches more than one package is refused");
+  // The EdgeTX the radio runs (semver: in RADIO/radio.yml), as the desktop app advises on it: below
+  // 2.11 a warning that the suite does not run, below 2.12.6 a quiet hint, else nothing.
+  const fill = (key, values) => Object.entries(values).reduce((text, [name, value]) => text.replace("{" + name + "}", value), en[key]);
+  const unsupported = (found) => fill("card.edgetxUnsupported", { found, floor: "2.11.0" });
+  const advice = async (semver) => {
+    await seed(edge.page, { "RADIO/radio.yml": "board: tx16smk3\nsemver: " + semver + "\n" });
+    await cardSelected(edge.page, "EdgeTX");
+    await edge.page.waitForFunction((semver) => [...document.querySelectorAll("#card-details dd")].some((d) => d.textContent === semver), semver);
+    const box = edge.page.locator("#card-advice");
+    return { hidden: await box.isHidden(), text: await box.textContent(), warning: await box.evaluate((b) => b.classList.contains("warning")) };
+  };
+  for (const [semver, expected] of [ ["2.10.5", "unsupported"], ["2.11.0", "older"], ["2.12.5", "older"], ["2.12.6", null], ["3.0.0", null], ["2.12.6-nightly", null] ]) {
+    const shown = await advice(semver);
+    check(expected === "unsupported" ? !shown.hidden && shown.warning && shown.text === unsupported(semver) :
+      expected === "older" ? !shown.hidden && !shown.warning && shown.text === fill("card.edgetxOlder", { found: semver, recommended: "2.12.6" }) :
+      shown.hidden && shown.text === "", "EdgeTX " + semver + " on the card: " + (expected ?? "no advice"));
+  }
+  await advice("2.10.5");
+  local = await installLocal(zipFiles(suiteFiles));
+  check(edge.page.dialogs[0].endsWith("\n\n" + unsupported("2.10.5")) && local.message === en["local.cancelled"],
+    "below EdgeTX 2.11 the confirmation for RFSuite for EdgeTX carries the warning");
+  local = await installLocal(zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.3.0"' }));
+  check(!edge.page.dialogs[0].includes(unsupported("2.10.5")), "the Lua Scripts are installed without it");
+  await edge.page.locator("#tab-download").click();
+  edge.page.dialogs = [];
+  await choose(edge.page, "edgetx-suite");
+  await edge.page.locator("#install-selected").click();
+  await edge.page.waitForFunction(() => !document.querySelector("#choose-card").disabled);
+  check(edge.page.dialogs[0]?.endsWith("\n\n" + unsupported("2.10.5")), "and so does the Download tab's confirmation");
+  await advice("2.12.5");
+  await edge.page.locator("#tab-local").click();
+  local = await installLocal(zipFiles(suiteFiles));
+  check(!edge.page.dialogs[0].includes(unsupported("2.12.5")) && !edge.page.dialogs[0].includes("EdgeTX 2.12.6 is recommended"), "from EdgeTX 2.11 on the confirmation has no warning");
+  await advice("2.12.6");
   edge.page.answerDialog = undefined;
   check(edge.errors.length === 0, "EdgeTX UI no uncaught errors");
   await edge.context.close();

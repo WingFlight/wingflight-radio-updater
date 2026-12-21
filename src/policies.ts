@@ -67,3 +67,53 @@ export function validatePackagePaths(policy: PackagePolicy, paths: readonly stri
     }
   }
 }
+
+/** The one folder of an Ethos ZIP that holds main.lua (names as `key()` gives them): the ZIP root,
+ * rfsuite/ or scripts/rfsuite/; null when there is none or more than one. */
+export function findEthosRoot(names: ReadonlySet<string>): string | null {
+  const roots = ["", "rfsuite/", "scripts/rfsuite/"].filter((dir) => names.has(dir + "main.lua"));
+  return roots.length === 1 ? roots[0] : null;
+}
+
+/**
+ * The packages a ZIP's layout matches: those whose required files it holds, after the same root
+ * folder normalisation the installer applies to that package (an Ethos ZIP's package root becomes
+ * scripts/rfsuite/). The same rule as the desktop app (standalone/core.py detect_packages).
+ */
+export function detectPackages(paths: readonly string[]): PackageId[] {
+  const names = new Set(paths.map(key));
+  return Object.values(policies).filter((policy) => {
+    let present = names;
+    if (policy.id === "ethos-suite") {
+      const root = findEthosRoot(names);
+      if (root === null) return false;
+      present = new Set([...names].filter((name) => name.startsWith(root)).map((name) => key("scripts/rfsuite/" + name.slice(root.length))));
+    }
+    return policy.requiredFiles.every((required) => present.has(key(required)));
+  }).map((policy) => policy.id);
+}
+
+/**
+ * The EdgeTX a card's radio runs, held against what RFSuite for EdgeTX needs: below `floor` the suite
+ * does not run, below `recommended` a newer EdgeTX is advised. Fixed here, they change with an
+ * updater release; the desktop app holds the same numbers (standalone/core.py EDGETX_ADVICE).
+ * The Rotorflight Lua Scripts have no such numbers.
+ */
+export const edgetxAdvice = { packageId: "edgetx-suite", floor: "2.11.0", recommended: "2.12.6" } as const;
+export type EdgetxLevel = "unsupported" | "older" | null;
+/** A release version as EdgeTX writes it to RADIO/radio.yml (`semver: 2.12.6`); anything else (a
+ * nightly, a release candidate, a custom build) is not compared and gets no advice. */
+const edgetxVersion = (text: string | null): number[] | null => {
+  const match = text?.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  return match ? match.slice(1).map(Number) : null;
+};
+const before = (a: number[], b: number[]) => {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return false;
+};
+export function edgetxLevel(firmware: string | null): EdgetxLevel {
+  const found = edgetxVersion(firmware);
+  if (!found) return null;
+  if (before(found, edgetxVersion(edgetxAdvice.floor)!)) return "unsupported";
+  return before(found, edgetxVersion(edgetxAdvice.recommended)!) ? "older" : null;
+}

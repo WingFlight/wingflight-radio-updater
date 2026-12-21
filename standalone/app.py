@@ -12,7 +12,7 @@ import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from core import (CardStore, Catalogue, Installer, MAX_ARCHIVE, DEVELOPMENT_BUILDER, UNKNOWN_VERSION, LocalZipError, empty_hint, fetch, preferred_release,
+from core import (CardStore, Catalogue, Installer, MAX_ARCHIVE, DEVELOPMENT_BUILDER, EDGETX_ADVICE, UNKNOWN_VERSION, LocalZipError, edgetx_level, empty_hint, fetch, preferred_release,
                   changelog_page, notes_for, release_page,
                   preselected, recognise, visible_releases, version_label as release_label)
 import theme
@@ -44,6 +44,7 @@ def version_label(path=None):
 
 
 SYSTEMS = ("EdgeTX", "Ethos")  # the tabs, in alphabetical order
+SOURCES = ("download", "local")  # below them, where the package comes from; Download first
 
 # One-off steps whose duration says nothing.
 UNTIMED = ("Unchanged files", "Installation complete")
@@ -375,24 +376,18 @@ class App:
         # same rule as the web page.
         stored = i18n.setting("systemTab")
         self.system_tab = tk.StringVar(value=getattr(self, "kept_tab", None) or (stored if stored in SYSTEMS else SYSTEMS[0]))
-        tabs = ttk.Frame(page)
-        tabs.pack(fill="x", pady=(0, 10))
-        tabs.columnconfigure(0, weight=1, uniform="tabs")
-        tabs.columnconfigure(1, weight=1, uniform="tabs")
         self.shown_tab = self.system_tab.get()
-        self.tab_buttons = {}
-        for column, system in enumerate(SYSTEMS):
-            self.tab_buttons[system] = ttk.Radiobutton(tabs, text=system, value=system, variable=self.system_tab,
-                                                       command=lambda: self.choose_tab(self.system_tab.get()), style="Tab.Toolbutton")
-            self.tab_buttons[system].grid(row=0, column=column, sticky="ew", padx=(0, 6) if column == 0 else (6, 0))
-            # Keyboard as on the web page (the WAI-ARIA tabs pattern): Tab reaches the tabs, the
-            # arrows and Home/End move between them, Enter or Space opens the focused one.
-            button = self.tab_buttons[system]
-            button.configure(takefocus=True)
-            for key in ("<Return>", "<KP_Enter>", "<space>"):
-                button.bind(key, lambda _event, button=button: (button.invoke(), "break")[1])
-            for key, step in (("<Right>", 1), ("<Left>", -1), ("<Home>", "first"), ("<End>", "last")):
-                button.bind(key, lambda _event, here=column, step=step: (self.focus_tab(here, step), "break")[1])
+        self.tab_buttons = self.tab_row(page, {system: system for system in SYSTEMS}, self.system_tab,
+                                        lambda: self.choose_tab(self.system_tab.get()))
+        # Below them, where the package comes from: the published releases or a ZIP the pilot has.
+        # Download first; the choice is kept per system tab. The same rule as the web page.
+        stored = i18n.setting("sourceTabs")
+        stored = stored if isinstance(stored, dict) else {}
+        self.source_tabs = getattr(self, "kept_sources", None) or {
+            system: "local" if stored.get(system) == "local" else "download" for system in SYSTEMS}
+        self.source_tab = tk.StringVar(value=self.source_tabs[self.system_tab.get()])
+        self.source_buttons = self.tab_row(page, {"download": t("source.download"), "local": t("source.local")},
+                                           self.source_tab, lambda: self.choose_source(self.source_tab.get()))
         layout = ttk.Frame(page)
         layout.pack(fill="x")
         self.page_layout = layout
@@ -411,7 +406,11 @@ class App:
         self.card_name = tk.StringVar(value=t("card.none"))
         ttk.Label(state, textvariable=self.card_name, style="Strong.TLabel", wraplength=230).pack(side="left")
         self.card_label = tk.StringVar(value=t("card.hint.none"))
-        ttk.Label(card, textvariable=self.card_label, style="Muted.TLabel", wraplength=250).pack(anchor="w", fill="x")
+        self.card_label_widget = ttk.Label(card, textvariable=self.card_label, style="Muted.TLabel", wraplength=250)
+        self.card_label_widget.pack(anchor="w", fill="x")
+        # The advice on the card's EdgeTX (the web page's card-advice): a warning or a quiet hint.
+        self.card_advice = tk.StringVar(value="")
+        self.card_advice_label = ttk.Label(card, textvariable=self.card_advice, style="Muted.TLabel", wraplength=250)
         # Step 1 for Ethos (on the Ethos tab): storage mode; then the drive (the web page's order too).
         self.switch_ethos = ttk.Button(card, text=t("card.step1"), command=self.switch_ethos_storage)
         # Cards found on this computer, as the EdgeTX suite updater lists them; only recognised
@@ -456,39 +455,33 @@ class App:
         self.source = tk.StringVar(value=self.source_text())
         ttk.Label(head, textvariable=self.source, style="Muted.TLabel").pack(side="right")
         theme.divider(packages)
-        self.include_test = tk.BooleanVar(value=False)
-        self.test_toggle = ttk.Checkbutton(packages, text=t("packages.includeTest"),
-                                           variable=self.include_test, command=self.toggle_test)
-        self.test_toggle.pack(anchor="w", pady=(8, 2))
         # A card of the other system while this tab is open: say where its packages are.
         self.other_card = tk.StringVar()
         self.other_card_label = ttk.Label(packages, textvariable=self.other_card, style="Muted.TLabel", wraplength=560)
-        group = ttk.Frame(packages, style="Panel.TFrame")
+        # The two source panels, one shown at a time (the web page's #source-download, #source-local).
+        self.source_body = ttk.Frame(packages, style="Panel.TFrame")
+        self.source_body.pack(fill="x")
+        self.download = ttk.Frame(self.source_body, style="Panel.TFrame")
+        self.include_test = tk.BooleanVar(value=False)
+        self.test_toggle = ttk.Checkbutton(self.download, text=t("packages.includeTest"),
+                                           variable=self.include_test, command=self.toggle_test)
+        self.test_toggle.pack(anchor="w", pady=(8, 2))
+        group = ttk.Frame(self.download, style="Panel.TFrame")
         group.pack(fill="x")
         self.package_group = group
         group.columnconfigure(0, weight=1)
         self.rows = []
         for i, policy in enumerate(catalog.policies.values()):
             self.rows.append(PackageRow(self, group, i, policy, self.availability))
-        actions = ttk.Frame(packages, style="Panel.TFrame")
+        actions = ttk.Frame(self.download, style="Panel.TFrame")
         actions.pack(fill="x", pady=(8, 0))
         self.install_button = ttk.Button(actions, text=t("packages.install"), command=self.install, style="Primary.TButton")
         self.install_button.pack(side="right")
-        # Install from a local ZIP, folded like the web page's details element.
-        tk.Frame(packages, background=theme.LINE, height=1).pack(fill="x", pady=(12, 6))
-        self.local_open = tk.BooleanVar(value=False)
-        self.local_toggle = ttk.Button(packages, text="▸ " + t("local.title"), style="Link.TButton",
-                                       command=self.toggle_local)
-        self.local_toggle.pack(anchor="w")
-        self.local = ttk.Frame(packages, style="Panel.TFrame")
-        ttk.Label(self.local, text=t("local.text"), style="Muted.TLabel").pack(anchor="w")
+        # Install from a local ZIP.
+        self.local = ttk.Frame(self.source_body, style="Panel.TFrame")
+        ttk.Label(self.local, text=t("local.text"), style="Muted.TLabel", wraplength=560, justify="left").pack(anchor="w", pady=(8, 0))
         local_row = ttk.Frame(self.local, style="Panel.TFrame")
         local_row.pack(fill="x", pady=(6, 0))
-        ttk.Label(local_row, text=t("local.package"), style="Panel.TLabel").pack(side="left", padx=(0, 6))
-        self.local_package = ttk.Combobox(local_row, values=list(catalog.policies), state="readonly", width=20)
-        self.local_package.set(next(iter(catalog.policies)))
-        self.local_package.pack(side="left")
-        self.local_package.bind("<<ComboboxSelected>>", lambda _event: self.show_local_found())
         self.local_button = ttk.Button(local_row, text=t("local.install"), command=self.install_local, style="Primary.TButton")
         self.local_button.pack(side="right")
         # What was found in the chosen ZIP, read-only, the same lines as the web page shows.
@@ -496,6 +489,7 @@ class App:
         self.local_found_label = ttk.Label(self.local, textvariable=self.local_found, style="Muted.TLabel", wraplength=560, justify="left")
         self.local_found_label.pack(anchor="w", pady=(6, 0))
         self.local_notes = NotesView(self, self.local, style="Panel.TFrame")  # a published release's notes
+        self.show_source()
         # Installation status panel.
         status_outer, status = theme.panel(bottom, fill="x", pady=(4, 0))
         ttk.Label(status, text=t("status.title"), style="Title.TLabel").pack(anchor="w")
@@ -525,10 +519,43 @@ class App:
         elif getattr(self, "newer", None):
             self.show_update(self.newer)
 
-    def focus_tab(self, here, step):
-        buttons = list(self.tab_buttons.values())
+    def tab_row(self, parent, labels, variable, command):
+        """One row of tabs alike, for the radio systems and for the package source: the web page's
+        markRow and wireRow. Returns the buttons by value."""
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=(0, 10))
+        buttons = {}
+        for column, (value, label) in enumerate(labels.items()):
+            row.columnconfigure(column, weight=1, uniform="tabs")
+            button = ttk.Radiobutton(row, text=label, value=value, variable=variable, command=command, style="Tab.Toolbutton")
+            button.grid(row=0, column=column, sticky="ew", padx=(0, 6) if column == 0 else (6, 0))
+            # Keyboard as on the web page (the WAI-ARIA tabs pattern): Tab reaches the tabs, the
+            # arrows and Home/End move between them, Enter or Space opens the focused one.
+            button.configure(takefocus=True)
+            for key in ("<Return>", "<KP_Enter>", "<space>"):
+                button.bind(key, lambda _event, button=button: (button.invoke(), "break")[1])
+            for key, step in (("<Right>", 1), ("<Left>", -1), ("<Home>", "first"), ("<End>", "last")):
+                button.bind(key, lambda _event, here=column, step=step, buttons=buttons: (self.focus_tab(here, step, buttons), "break")[1])
+            buttons[value] = button
+        return buttons
+
+    def focus_tab(self, here, step, buttons=None):
+        buttons = list((self.tab_buttons if buttons is None else buttons).values())
         target = 0 if step == "first" else len(buttons) - 1 if step == "last" else (here + step) % len(buttons)
         buttons[target].focus_set()
+
+    def choose_source(self, source):
+        """Show the published releases or the local-ZIP form on the open system tab, and remember it."""
+        self.source_tabs[self.system_tab.get()] = source
+        i18n.store_setting("sourceTabs", dict(self.source_tabs))
+        self.show_source()
+
+    def show_source(self):
+        source = self.source_tabs[self.system_tab.get()]
+        self.source_tab.set(source)
+        shown, hidden = (self.local, self.download) if source == "local" else (self.download, self.local)
+        hidden.pack_forget()
+        shown.pack(fill="x")
 
     def show_steps(self):
         """The Ethos storage-mode step belongs to the Ethos tab only."""
@@ -551,6 +578,10 @@ class App:
             # Once per switch by the pilot, not on a re-render: the card does not belong to this tab.
             self.log_line(t("tabs.manual", system=system, card=self.info["system"]))
         self.show_steps()
+        if changed and hasattr(self, "local_found"):
+            self.show_local_found()  # what was found in a local ZIP was checked against the other tab
+        if hasattr(self, "download"):
+            self.show_source()
         self.render()
 
     def toggle_test(self):
@@ -619,10 +650,10 @@ class App:
             self.development_dialog.close()
         kept = (self.store, self.info, self.pending, self.include_test.get(), self.log.get("1.0", "end-1c"))
         self.kept_tab = self.system_tab.get()
+        self.kept_sources = dict(self.source_tabs)
         rows = {row.policy["id"]: (row.selected()["file"] if row.selected() else row.previous_file, row.checked.get(), row.touched,
                                    row.selected_branch() or row.previous_development, row.development_language)
                 for row in self.rows}
-        local = self.local_package.get()
         progress = (self.progress["value"], self.progress["maximum"])
         status = self.status.get()
         for widget in self.root.winfo_children():
@@ -636,7 +667,6 @@ class App:
                 row.versions.set("")  # the next render takes the kept choice, not the fresh default
                 if row.touched:
                     row.checked.set(checked)
-        self.local_package.set(local)
         self.progress.configure(value=progress[0], maximum=progress[1])
         self.status.set(status)
         self.source.set(self.source_text())
@@ -650,15 +680,6 @@ class App:
                 "Bundled packages": "catalogue.bundled", "Offline catalogue": "catalogue.offline"}
         name = t(keys[self.catalog.source]) if self.catalog.source in keys else self.catalog.source
         return name if count is None else name + " | " + t("catalogue.packages", count=count)
-
-    def toggle_local(self):
-        self.local_open.set(not self.local_open.get())
-        if self.local_open.get():
-            self.local.pack(fill="x", pady=(4, 0))
-            self.local_toggle.configure(text="▾ " + t("local.title"))
-        else:
-            self.local.pack_forget()
-            self.local_toggle.configure(text="▸ " + t("local.title"))
 
     def toggle_debug(self):
         diagnostics.set_verbose(self.debug_log.get())
@@ -895,6 +916,12 @@ class App:
             self.store, self.info, self.pending = None, None, None
         self.render()
 
+    def local_ready(self):
+        """A local ZIP is taken on the tab of the chosen card, with nothing interrupted; its package
+        is detected from the ZIP itself (the web page's localReady)."""
+        return (self.store is not None and self.pending is None and self.info is not None
+                and self.info["system"] == self.system_tab.get())
+
     def compatible(self, package):
         return self.info is not None and self.info["system"] == self.catalog.policies[package]["system"]
 
@@ -908,10 +935,19 @@ class App:
                 details.append(f"{self.catalog.policies[package]['name']}: {installed[0] or t('card.versionUnknown')}" +
                                (f" | {installed[1]}" if installed[1] else ""))
             self.card_label.set("\n".join(x for x in details if x) or t("card.hint.ready"))
+            level = self.edgetx_level()
+            self.card_advice.set(self.edgetx_advice(level) if level else "")
+            self.card_advice_label.configure(style="Warning.TLabel" if level == "unsupported" else "Muted.TLabel")
+            if level:
+                self.card_advice_label.pack(anchor="w", fill="x", pady=(6, 0), after=self.card_label_widget)
+            else:
+                self.card_advice_label.pack_forget()
             self.card_dot.itemconfigure(self.dot, fill=theme.SUCCESS if ready else theme.WARNING)
         else:
             self.card_name.set(t("card.none"))
             self.card_label.set(t("card.hint.none"))
+            self.card_advice.set("")
+            self.card_advice_label.pack_forget()
             self.card_dot.itemconfigure(self.dot, fill=theme.IDLE)
         if self.pending:
             release = self.pending["release"]
@@ -929,18 +965,9 @@ class App:
         other = self.info is not None and self.info["system"] in SYSTEMS and self.info["system"] != tab
         self.other_card.set(t("tabs.otherCard", system=self.info["system"]) if other else "")
         if other:
-            self.other_card_label.pack(anchor="w", pady=(4, 0), before=self.package_group)
+            self.other_card_label.pack(anchor="w", pady=(4, 0), before=self.source_body)
         else:
             self.other_card_label.pack_forget()
-        available = [p for p, policy in self.catalog.policies.items() if policy["system"] == tab and (self.info is None or self.compatible(p))]
-        shown = available or [p for p, policy in self.catalog.policies.items() if policy["system"] == tab]
-        self.local_package["values"] = shown
-        # Never a package of the other tab: the value is one of the choices shown.
-        if self.local_package.get() not in shown:
-            # set() sends no <<ComboboxSelected>>: what was found for the other package goes here,
-            # as the web page's fillLocalPackages does.
-            self.local_package.set(shown[0])
-            self.show_local_found()
         self.availability()
 
     def availability(self):
@@ -961,21 +988,34 @@ class App:
         state(self.refresh_button, enabled)
         state(self.development_button, enabled)
         state(self.test_toggle, enabled)
-        for tab in self.tab_buttons.values():
+        for tab in (*self.tab_buttons.values(), *self.source_buttons.values()):
             state(tab, enabled)
         state(self.install_button, ready and any(
             row.checked.get() and self.compatible(row.policy["id"]) and row.on_tab() and (
                 row.selected_development() or (row.selected() and self.catalog.downloadable(row.selected())))
             for row in self.rows))
-        local = self.local_package.get()
-        state(self.local_button, ready and self.compatible(local) and self.catalog.policies[local]["system"] == self.system_tab.get())
+        state(self.local_button, ready and self.local_ready())
         state(self.resume_button, enabled and self.pending is not None)
         state(self.repair_button, enabled and self.pending is not None and self.pending["phase"] != "complete")
         state(self.cancel_button, enabled and self.pending is not None and self.pending["phase"] in ("staging", "ready"))
-        self.local_package.configure(state="readonly" if ready else "disabled")
 
-    def confirm(self, title):
-        return messagebox.askyesno(t("app.title"), t("confirm.card", action=title, card=self.store.root))
+    def edgetx_level(self):
+        """The advice on the EdgeTX the card's radio runs (the web page's edgetxAdviceLevel)."""
+        return edgetx_level(self.info["firmware"]) if self.info and self.info["system"] == "EdgeTX" else None
+
+    def edgetx_advice(self, level):
+        return t("card.edgetxUnsupported" if level == "unsupported" else "card.edgetxOlder", found=self.info["firmware"],
+                 floor=EDGETX_ADVICE["floor"], recommended=EDGETX_ADVICE["recommended"])
+
+    def with_edgetx_warning(self, question, packages):
+        """A confirmation that installs RFSuite for EdgeTX on a radio whose EdgeTX it does not run on
+        carries the warning (the web page's withEdgetxWarning)."""
+        if EDGETX_ADVICE["packageId"] in packages and self.edgetx_level() == "unsupported":
+            return question + "\n\n" + self.edgetx_advice("unsupported")
+        return question
+
+    def confirm(self, title, packages=()):
+        return messagebox.askyesno(t("app.title"), self.with_edgetx_warning(t("confirm.card", action=title, card=self.store.root), packages))
 
     def install(self):
         """Download the chosen releases and build the chosen development commits, then install all
@@ -998,7 +1038,7 @@ class App:
             return
         names = [release["asset"] if release else f"{self.catalog.policies[package]['name']} {branch.name} {branch.commit[:7]}"
                  for package, release, branch, _ in chosen]
-        if not self.confirm(t("confirm.install", list=", ".join(names))):
+        if not self.confirm(t("confirm.install", list=", ".join(names)), [package for package, *_ in chosen]):
             return
         policies, store = self.catalog.policies, self.store
 
@@ -1062,15 +1102,16 @@ class App:
             self.local_notes.show(self.catalog.policies[release["packageId"]], release["tag"])
             self.local_notes.outer.pack(anchor="w", fill="x", pady=(4, 0))
         line = {"official": "local.checkOfficial", "checksum": "local.checkChecksum"}.get(check, "local.unverified")
-        self.local_found.set(t("local.version") + ": " + self.local_version(release) + "\n" + t(line))
+        self.local_found.set(t("local.package") + ": " + self.catalog.policies[release["packageId"]]["name"] + "\n"
+                             + t("local.version") + ": " + self.local_version(release) + "\n" + t(line))
         self.local_found_label.configure(style="Warning.TLabel" if check == "unverified" else "Muted.TLabel")
 
     def install_local(self):
         """The web page's installLocal: choose the ZIP, an optional SHA-256, check the ZIP, show what
         was found, then one confirmation (with the warning for an unchecked ZIP) before any write."""
-        package = self.local_package.get()
-        if not self.compatible(package) or self.catalog.policies[package]["system"] != self.system_tab.get():
+        if not self.local_ready():
             return
+        system = self.system_tab.get()
         self.show_local_found()
         path = filedialog.askopenfilename(title=t("local.chooseFile"), filetypes=[("ZIP archive", "*.zip")])
         if not path:
@@ -1079,22 +1120,25 @@ class App:
         if expected is None:  # Cancel; OK on an empty field checks the ZIP against the catalogue
             return
         installer = Installer(self.catalog.policies, self.store, self.report)
-        name = self.catalog.policies[package]["name"]
 
         def run():
             data = read_zip(path)
             try:
-                release, check = examine_local_zip(self.catalog.policies, package, path, data, expected, self.catalog.releases)
+                release, check = examine_local_zip(self.catalog.policies, system, path, data, expected, self.catalog.releases)
             except LocalZipError as error:
-                raise ValueError(t(error.key)) from None
+                raise ValueError(t(error.key, **error.values)) from None
+            if not self.compatible(release["packageId"]):
+                raise ValueError(t("error.wrongCard"))
             return release, check, data
 
         def examined(result):
             release, check, data = result
+            name = self.catalog.policies[release["packageId"]]["name"]
             self.show_local_found(release, check)
             line = {"official": "local.checkOfficial", "checksum": "local.checkChecksum"}.get(check, "local.unverifiedShort")
             self.log_line(t("local.found", name=name, version=self.local_version(release)) + " " + t(line))
-            question = t("confirm.installOn", name=name, version=self.local_version(release), card=self.store.root)
+            question = self.with_edgetx_warning(t("confirm.installOn", name=name, version=self.local_version(release), card=self.store.root),
+                                                [release["packageId"]])
             # An unchecked ZIP needs its own explicit yes: the warning is part of the question.
             if check == "unverified":
                 accepted = messagebox.askyesno(t("app.title"), t("local.unverified") + "\n\n" + question,

@@ -3,7 +3,7 @@ import { arrayBuffer } from "./hash.js";
 import { canSwitchEthos, ethosUsbState, switchEthosToStorage, watchEthos } from "./hid.js";
 import { capabilities, environment } from "./capabilities.js";
 import { bestBuild, type DesktopRelease, pickRelease, rankBuilds, thisComputer } from "./desktop-download.js";
-import { policies, policyFor } from "./policies.js";
+import { edgetxAdvice, edgetxLevel, type EdgetxLevel, policies, policyFor } from "./policies.js";
 import { emptyHint, preferredRelease, preselected, versionLabel, visibleReleases } from "./selection.js";
 import { language, languages, loadLanguage, phase, t, translatePage } from "./i18n.js";
 import { type CardSession, type CatalogueSource, UpdaterService } from "./service.js";
@@ -36,15 +36,58 @@ let systemTab: SystemTab = (() => {
   try { const stored = localStorage.getItem(TAB_KEY); return stored === "Ethos" || stored === "EdgeTX" ? stored : "EdgeTX"; }
   catch { return "EdgeTX"; }
 })();
-// The WAI-ARIA tabs pattern: the open tab is in the Tab order, Left/Right/Home/End move the focus
-// between the tabs, Enter or Space (a button's own click) opens the focused one.
-const tabButtons = () => [...document.querySelectorAll<HTMLButtonElement>("#system-tabs [role=tab]")];
-function showTabs() {
-  for (const tab of tabButtons()) {
-    tab.setAttribute("aria-selected", String(tab.dataset.system === systemTab));
-    tab.tabIndex = tab.dataset.system === systemTab ? 0 : -1;
+// Below them, where the package comes from: "download" (the published releases) or "local" (a ZIP
+// the pilot has). Download first; the choice is kept per system tab. The same rule as the desktop app.
+type SourceTab = "download" | "local";
+const SOURCE_KEY = "updater.sourceTab";
+const sourceTabs: Record<SystemTab, SourceTab> = (() => {
+  const kept: Record<SystemTab, SourceTab> = { EdgeTX: "download", Ethos: "download" };
+  try {
+    const stored = JSON.parse(localStorage.getItem(SOURCE_KEY) ?? "{}");
+    for (const system of ["EdgeTX", "Ethos"] as const) if (stored?.[system] === "local") kept[system] = "local";
+  } catch { /* the default */ }
+  return kept;
+})();
+// The WAI-ARIA tabs pattern, the same for both tab rows: the open tab is in the Tab order,
+// Left/Right/Home/End move the focus between the tabs, Enter or Space (a button's own click) opens
+// the focused one.
+const rowButtons = (row: string) => [...document.querySelectorAll<HTMLButtonElement>("#" + row + " [role=tab]")];
+const tabButtons = () => rowButtons("system-tabs");
+function markRow(row: string, label: string, open: (tab: HTMLButtonElement) => boolean) {
+  for (const tab of rowButtons(row)) {
+    tab.setAttribute("aria-selected", String(open(tab)));
+    tab.tabIndex = open(tab) ? 0 : -1;
   }
-  document.getElementById("system-tabs")?.setAttribute("aria-label", t("tabs.label"));
+  document.getElementById(row)?.setAttribute("aria-label", t(label));
+}
+function wireRow(row: string, choose: (tab: HTMLButtonElement) => void) {
+  for (const tab of rowButtons(row)) {
+    tab.addEventListener("click", () => choose(tab));
+    tab.addEventListener("keydown", (event) => {
+      const tabs = rowButtons(row), here = tabs.indexOf(tab);
+      const next = { ArrowRight: here + 1, ArrowLeft: here - 1 + tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const target = tabs[next % tabs.length];
+      for (const other of tabs) other.tabIndex = other === target ? 0 : -1;
+      target.focus();
+    });
+  }
+}
+function showTabs() {
+  markRow("system-tabs", "tabs.label", (tab) => tab.dataset.system === systemTab);
+  markRow("source-tabs", "source.label", (tab) => tab.dataset.source === sourceTabs[systemTab]);
+  // Guarded: a page served from an older cached index.html has no source panels.
+  const download = document.getElementById("source-download"), local = document.getElementById("source-local");
+  if (download) download.hidden = sourceTabs[systemTab] !== "download";
+  if (local) local.hidden = sourceTabs[systemTab] !== "local";
+}
+/** Show the published releases or the local-ZIP form on the open system tab, and remember it. */
+function selectSource(source: SourceTab) {
+  if (source === sourceTabs[systemTab]) return;
+  sourceTabs[systemTab] = source;
+  try { localStorage.setItem(SOURCE_KEY, JSON.stringify(sourceTabs)); } catch { /* not remembered */ }
+  showTabs();
 }
 /** Show one system's steps and packages; `byCard` when a recognised card chose it. */
 function selectTab(system: SystemTab, byCard = false) {
@@ -56,13 +99,9 @@ function selectTab(system: SystemTab, byCard = false) {
   else if (session && session.card.system !== "unknown" && session.card.system !== system) {
     logActivity(t("tabs.manual", { system, card: session.card.system }));
   }
-  showTabs(); showSteps(); showCard(); showEthosState(ethosState); showCapabilities(); fillLocalPackages(); renderPackages();
-}
-function fillLocalPackages() {
-  const local = select("local-package"), kept = local.value;
-  local.replaceChildren(...Object.values(policies).filter((policy) => policy.system === systemTab).map((policy) => option(policy.id, policy.name)));
-  if ([...local.options].some((entry) => entry.value === kept)) local.value = kept;
-  showLocalFound(null);
+  showTabs(); showSteps(); showCard(); showEthosState(ethosState); showCapabilities(); renderPackages();
+  // What was found in a local ZIP was checked against the other tab.
+  showLocalFound(null); updateAvailability();
 }
 // Master and the official branches per package, looked up once when test versions are first
 // shown. The desktop app builds and installs them; the page lists them, disabled, so both show
@@ -160,6 +199,19 @@ function compatible(id: PackageId) { return session?.card.system === policyFor(i
 /** Only the open tab's packages are installed; a tick on the other tab is kept for when it is open again. */
 function onTab(id: PackageId) { return policyFor(id).system === systemTab; }
 
+/** The advice on the EdgeTX the card's radio runs (card summary), the same as the desktop app's. */
+function edgetxAdviceLevel(): EdgetxLevel {
+  return session?.card.system === "EdgeTX" ? edgetxLevel(session.card.firmware) : null;
+}
+function edgetxAdviceText(level: Exclude<EdgetxLevel, null>) {
+  const values = { found: session!.card.firmware!, floor: edgetxAdvice.floor, recommended: edgetxAdvice.recommended };
+  return t(level === "unsupported" ? "card.edgetxUnsupported" : "card.edgetxOlder", values);
+}
+/** A confirmation that installs RFSuite for EdgeTX on a radio whose EdgeTX it does not run on carries the warning. */
+function withEdgetxWarning(question: string, ids: readonly PackageId[]) {
+  return ids.includes(edgetxAdvice.packageId) && edgetxAdviceLevel() === "unsupported" ? question + "\n\n" + edgetxAdviceText("unsupported") : question;
+}
+
 function showCard() {
   const dot = el("card-dot");
   dot.classList.toggle("ready", !!session && session.card.system !== "unknown");
@@ -182,6 +234,12 @@ function showCard() {
   if (session?.card.firmware) add(t("card.firmware"), session.card.firmware);
   for (const installed of session?.card.packages ?? []) add(policyFor(installed.id).name, (installed.version ?? t("card.versionUnknown")) + (installed.language ? " | " + installed.language : ""));
   if (session?.card.leftovers.length) add(t("card.previous"), session.card.leftovers.join(", "));
+  // Guarded: a page served from an older cached index.html has no such paragraph.
+  const level = edgetxAdviceLevel(), advice = document.getElementById("card-advice");
+  if (advice) {
+    advice.hidden = !level; advice.classList.toggle("warning", level === "unsupported");
+    advice.textContent = level ? edgetxAdviceText(level) : "";
+  }
   const pending = session?.pending;
   el("recovery").hidden = !pending;
   if (pending) {
@@ -202,7 +260,7 @@ function updateAvailability() {
   select("ui-language").disabled = busy;
   button("switch-ethos").disabled = busy;
   // A card chosen during an action still opens its own tab (selectTab is not a click).
-  for (const tab of tabButtons()) tab.disabled = busy;
+  for (const tab of [...tabButtons(), ...rowButtons("source-tabs")]) tab.disabled = busy;
   button("install-selected").disabled = busy || catalogueSource === "bundled-metadata" || !!session?.pending ||
     ![...choices].some(([id, choice]) => choice.checked && compatible(id) && onTab(id));
   const pending = session?.pending;
@@ -214,8 +272,7 @@ function updateAvailability() {
   const reload = document.getElementById("page-reload") as HTMLButtonElement | null;
   if (reload) reload.disabled = busy;
   input("repair-file").disabled = busy || !pending;
-  const localCompatible = compatible(select("local-package").value as PackageId);
-  button("install-local").disabled = busy || !localCompatible;
+  button("install-local").disabled = busy || !localReady();
   for (const control of el("local-form").querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select")) control.disabled = busy;
   for (const row of el("packages").querySelectorAll<HTMLElement>(".package")) {
     const id = row.dataset.package as PackageId;
@@ -424,7 +481,8 @@ async function loadCatalogue() {
 async function installSelected() {
   const selected = [...choices].filter(([id, choice]) => compatible(id) && onTab(id) && choice.checked).map(([, choice]) => choice.release);
   if (!selected.length) throw new Error(t("error.selectPackage"));
-  if (!window.confirm(t("confirm.installSelected", { list: selected.map((release) => policyFor(release.packageId).name + " " + release.version).join(", "), card: session!.label }))) return;
+  if (!window.confirm(withEdgetxWarning(t("confirm.installSelected", { list: selected.map((release) => policyFor(release.packageId).name + " " + release.version).join(", "), card: session!.label }),
+    selected.map((release) => release.packageId)))) return;
   const verified: string[] = [];
   for (const release of selected) {
     progress({ phase: t("status.downloadingAsset", { asset: release.asset }), done: 0, total: 1 });
@@ -438,6 +496,9 @@ async function installSelected() {
   result(t("status.installed", { count: selected.length, list: verified.join(", ") }));
 }
 
+/** A local ZIP is taken on the tab of the chosen card, with nothing interrupted; its package is
+ * detected from the ZIP itself. */
+function localReady() { return !!session && !session.pending && session.card.system === systemTab; }
 /** The version shown for a local ZIP; "unknown" when its own files name none. */
 const localVersion = (release: Release) => release.version === UNKNOWN_VERSION ? t("packages.unknown") : versionLabel(release, { candidate: t("packages.candidate"), snapshot: t("packages.snapshot") });
 /** What was found in a local ZIP, read-only, the same lines as the desktop app shows. */
@@ -445,7 +506,8 @@ function showLocalFound(found: LocalZip | null) {
   const box = el("local-found");
   box.hidden = !found;
   box.classList.toggle("warning", found?.check === "unverified");
-  box.textContent = !found ? "" : t("local.version") + ": " + localVersion(found.release) + "\n" +
+  box.textContent = !found ? "" : t("local.package") + ": " + policyFor(found.release.packageId).name + "\n" +
+    t("local.version") + ": " + localVersion(found.release) + "\n" +
     t(found.check === "official" ? "local.checkOfficial" : found.check === "checksum" ? "local.checkChecksum" : "local.unverified");
   // A published release shows its notes; any other ZIP has none.
   if (found?.check === "official") {
@@ -460,17 +522,18 @@ async function installLocal() {
   showLocalFound(null);
   if (!file) throw new Error(t("error.chooseZip"));
   if (file.size > 128 * 1024 * 1024) throw new Error(t("error.zipSize"));
-  const id = select("local-package").value as PackageId;
-  if (!compatible(id)) throw new Error(t("error.wrongCard"));
+  if (!localReady()) throw new Error(t("error.wrongCard"));
   let found: LocalZip;
   const bytes = new Uint8Array(await file.arrayBuffer());
-  try { found = await examineLocalZip(id, file.name, bytes, input("local-sha").value, catalogue?.releases ?? []); }
-  catch (error) { throw error instanceof LocalZipError ? new Error(t(error.key)) : error; }
+  try { found = await examineLocalZip(systemTab, file.name, bytes, input("local-sha").value, catalogue?.releases ?? []); }
+  catch (error) { throw error instanceof LocalZipError ? new Error(t(error.key, error.values)) : error; }
   const { release, check } = found;
+  const id = release.packageId;
+  if (!compatible(id)) throw new Error(t("error.wrongCard"));
   showLocalFound(found);
   logActivity(t("local.found", { name: policyFor(id).name, version: localVersion(release) }) + " " +
     t(check === "official" ? "local.checkOfficial" : check === "checksum" ? "local.checkChecksum" : "local.unverifiedShort"));
-  const question = t("confirm.installOn", { name: policyFor(id).name, version: localVersion(release), card: session!.label });
+  const question = withEdgetxWarning(t("confirm.installOn", { name: policyFor(id).name, version: localVersion(release), card: session!.label }), [id]);
   // An unchecked ZIP needs its own explicit yes: the warning is part of the question.
   if (!window.confirm(check === "unverified" ? t("local.unverified") + "\n\n" + question : question)) {
     result(t("local.cancelled"));
@@ -504,9 +567,7 @@ async function resume(file?: File) {
   await refreshCard(); finishProgress(t("status.recovered")); result(t("status.recoveredText"));
 }
 
-fillLocalPackages();
-select("local-package").addEventListener("change", () => { showLocalFound(null); updateAvailability(); });
-// What was found belongs to that file, package and checksum; a change to any of them clears it.
+// What was found belongs to that file and checksum; a change to either clears it.
 input("local-file").addEventListener("change", () => showLocalFound(null));
 input("local-sha").addEventListener("input", () => showLocalFound(null));
 button("choose-card").addEventListener("click", () => void runAction(async () => {
@@ -616,18 +677,8 @@ function checkDrive() {
   else notice("");
 }
 
-for (const tab of tabButtons()) {
-  tab.addEventListener("click", () => selectTab(tab.dataset.system as SystemTab));
-  tab.addEventListener("keydown", (event) => {
-    const tabs = tabButtons(), here = tabs.indexOf(tab);
-    const next = { ArrowRight: here + 1, ArrowLeft: here - 1 + tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    const target = tabs[next % tabs.length];
-    for (const other of tabs) other.tabIndex = other === target ? 0 : -1;
-    target.focus();
-  });
-}
+wireRow("system-tabs", (tab) => selectTab(tab.dataset.system as SystemTab));
+wireRow("source-tabs", (tab) => selectSource(tab.dataset.source as SourceTab));
 button("switch-ethos").addEventListener("click", () => void runAction(async () => {
   if (await switchEthosToStorage()) {
     result(t("status.ethosSent"));

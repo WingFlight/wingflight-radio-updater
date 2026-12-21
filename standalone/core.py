@@ -37,6 +37,29 @@ POLICY_KEYS = ("edgetx-suite", "lua-scripts", "ethos-suite")
 VERSION = re.compile(r"[0-9][0-9A-Za-z.-]{0,80}")
 UNKNOWN_VERSION = "unknown"  # recorded for a local ZIP whose own files name no version
 CORE_LAYOUTS = ("SCRIPTS/RFSUITE/core", "SCRIPTS/TOOLS/rfsuite-core", "SCRIPTS/TOOLS/rfsuite")
+# The EdgeTX a card's radio runs, held against what RFSuite for EdgeTX needs: below "floor" the suite
+# does not run, below "recommended" a newer EdgeTX is advised. The same numbers as the web page's
+# (src/policies.ts edgetxAdvice); they change with an updater release. The Lua Scripts have none.
+EDGETX_ADVICE = {"packageId": "edgetx-suite", "floor": "2.11.0", "recommended": "2.12.6"}
+_EDGETX_RELEASE = re.compile(r"(\d+)\.(\d+)\.(\d+)", re.ASCII)
+
+
+def _edgetx_version(text):
+    """A release version as EdgeTX writes it to RADIO/radio.yml; a nightly, a release candidate or a
+    custom build is not compared and gets no advice (the web page's edgetxVersion)."""
+    match = _EDGETX_RELEASE.fullmatch(text or "")
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def edgetx_level(firmware):
+    """The advice for a card's EdgeTX: unsupported below the floor, older below the recommended
+    EdgeTX, else None (the web page's edgetxLevel)."""
+    found = _edgetx_version(firmware)
+    if found is None:
+        return None
+    if found < _edgetx_version(EDGETX_ADVICE["floor"]):
+        return "unsupported"
+    return "older" if found < _edgetx_version(EDGETX_ADVICE["recommended"]) else None
 
 
 def sha(data):
@@ -487,10 +510,12 @@ def assert_archive(release, data):
 
 
 class LocalZipError(ValueError):
-    """A refusal of a local ZIP, named by its message key (shared with the web page)."""
-    def __init__(self, key):
+    """A refusal of a local ZIP, named by its message key and the values it names (shared with the
+    web page)."""
+    def __init__(self, key, **values):
         super().__init__(key)
         self.key = key
+        self.values = values
 
 
 def normalise_hash(value):
@@ -521,19 +546,43 @@ def local_release(package, filename, data, version="0", unverified=False):
         **({"unverified": True} if unverified else {})))
 
 
-def official_release(releases, package, data):
-    """The published release a local ZIP is (same package, SHA-256 and size), or None."""
+def official_release(releases, data):
+    """The published release a local ZIP is, of any package (same SHA-256 and size), or None."""
     digest = sha(data)
-    return next((r for r in releases if r["packageId"] == package and r["sha256"] == digest
-                 and r["size"] == len(data)), None)
+    return next((r for r in releases if r["sha256"] == digest and r["size"] == len(data)), None)
+
+
+def find_ethos_root(names):
+    """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", rfsuite/ or
+    scripts/rfsuite/; None when there is none or more than one."""
+    roots = [root for root in ("", "rfsuite/", "scripts/rfsuite/") if root + "main.lua" in names]
+    return roots[0] if len(roots) == 1 else None
 
 
 def ethos_root(names):
     """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", rfsuite/ or scripts/rfsuite/."""
-    roots = [root for root in ("", "rfsuite/", "scripts/rfsuite/") if root + "main.lua" in names]
-    if len(roots) != 1:
+    root = find_ethos_root(names)
+    if root is None:
         raise ValueError("Ethos ZIP must contain a single recognised package root.")
-    return roots[0]
+    return root
+
+
+def detect_packages(policies, paths):
+    """The packages a ZIP's layout matches: those whose required files it holds, after the same
+    root folder normalisation the installer applies to that package (an Ethos ZIP's package root
+    becomes scripts/rfsuite/). The same rule as the web page (src/policies.ts detectPackages)."""
+    names = {path.lower() for path in paths}
+    found = []
+    for package, policy in policies.items():
+        present = names
+        if package == "ethos-suite":
+            root = find_ethos_root(names)
+            if root is None:
+                continue
+            present = {"scripts/rfsuite/" + name[len(root):] for name in names if name.startswith(root)}
+        if all(required.lower() in present for required in policy["requiredFiles"]):
+            found.append(package)
+    return found
 
 
 def package_version(package, data):
@@ -948,7 +997,7 @@ def recognise(store):
     storage = next((name for name in ("sdcard", "radio", "flash") if store.kind(name + ".cpuid") == "file"), None)
     firmware_drive = radio is None and store.kind("INFO_UF2.TXT") == "file"
     return dict(system=system, storage=storage, firmwareDrive=firmware_drive, scripts=scripts, board=value(radio, r'^board:\s*["\x27]?([\w-]+)'),
-                firmware=value(radio, r'^semver:\s*["\x27]?([\w.-]+)'), packages=packages)
+                firmware=value(radio, r'^semver:[ \t]*["\x27]?([0-9A-Za-z_.+-]+)'), packages=packages)
 
 
 class Installer:
