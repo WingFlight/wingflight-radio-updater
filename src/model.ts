@@ -26,6 +26,8 @@ export interface Release {
   sha256: string;
   githubAssetId?: number;
   published?: string;
+  /** A local ZIP checked against neither a published release nor a SHA-256 the pilot entered. */
+  unverified?: true;
 }
 
 export interface Catalog {
@@ -33,6 +35,14 @@ export interface Catalog {
   generatedAt: string;
   packages: PackagePolicy[];
   releases: Release[];
+  /** The release notes (GitHub release body) per package and tag, as plain text. */
+  notes?: ReleaseNote[];
+}
+
+export interface ReleaseNote {
+  packageId: PackageId;
+  tag: string;
+  body: string;
 }
 
 export interface InstalledPackage {

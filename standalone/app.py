@@ -12,7 +12,8 @@ import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from core import (CardStore, Catalogue, Installer, MAX_ARCHIVE, DEVELOPMENT_BUILDER, empty_hint, fetch, preferred_release,
+from core import (CardStore, Catalogue, Installer, MAX_ARCHIVE, DEVELOPMENT_BUILDER, UNKNOWN_VERSION, LocalZipError, empty_hint, fetch, preferred_release,
+                  changelog_page, notes_for, release_page,
                   preselected, recognise, visible_releases, version_label as release_label)
 import theme
 import detect
@@ -20,8 +21,10 @@ import ethos_usb
 import update_check
 import i18n
 from i18n import t
+import diagnostics
+from diagnostics import debug
 from development import (Branch, discover_languages, discover_version_entries, download_and_build,
-                         local_development_release, version_entry)
+                         examine_local_zip, version_entry)
 from development_ui import (DevelopmentDialog, cached_development_zip, confirm_translation_warnings,
                             drop_development_zip, install_kept)
 
@@ -52,6 +55,83 @@ def read_zip(path):
     if len(data) > MAX_ARCHIVE:
         raise ValueError("ZIP exceeds its allowed size.")
     return data
+
+
+def open_github(url):
+    """Open one of the pages the updater derives itself (release page, changelog); nothing else."""
+    if isinstance(url, str) and url.startswith("https://github.com/rotorflight/"):
+        webbrowser.open(url)
+        return True
+    return False
+
+
+class NotesView:
+    """The release notes of one release, collapsed, as read-only plain text (the web page's
+    details.release-notes). The body is inserted as text: markup in it is shown as written."""
+    def __init__(self, app, parent, style="Row.TFrame"):
+        self.app = app
+        self.open = False
+        self.links = {}
+        self.shown = ""
+        # One release-notes panel open at a time, so the window never pushes its install button
+        # out of view (the web page's details elements share one name for the same).
+        app.notes_views = getattr(app, "notes_views", [])
+        app.notes_views.append(self)
+        self.outer = ttk.Frame(parent, style=style)
+        self.toggle = ttk.Button(self.outer, text="▸ " + t("notes.title"), style="Link.TButton", command=self.flip)
+        self.toggle.pack(anchor="w")
+        self.body = ttk.Frame(self.outer, style=style)
+        self.text = tk.Text(self.body, height=6, wrap="word", relief="solid", borderwidth=1, font="TkFixedFont",
+                            background=theme.SUNKEN, foreground=theme.TEXT, highlightthickness=0)
+        scroll = ttk.Scrollbar(self.body, orient="vertical", command=self.text.yview)
+        self.text.configure(yscrollcommand=scroll.set, state="disabled")
+        self.text.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.body.columnconfigure(0, weight=1)
+        self.link_row = ttk.Frame(self.body, style=style)
+        self.link_row.grid(row=1, column=0, columnspan=2, sticky="w", pady=(3, 0))
+        self.release_link = ttk.Button(self.link_row, text=t("notes.releasePage"), style="Link.TButton",
+                                       command=lambda: open_github(self.links.get("release")))
+        self.changelog_link = ttk.Button(self.link_row, text=t("notes.changelog"), style="Link.TButton",
+                                         command=lambda: open_github(self.links.get("changelog")))
+
+    def flip(self):
+        if not self.open:
+            for other in self.app.notes_views:
+                if other is not self and other.open:
+                    other.flip()
+        self.open = not self.open
+        self.toggle.configure(text=("▾ " if self.open else "▸ ") + t("notes.title"))
+        if self.open:
+            self.body.pack(fill="x", pady=(3, 0))
+            debug(self.shown)
+        else:
+            self.body.pack_forget()
+
+    def content(self):
+        return self.text.get("1.0", "end-1c")
+
+    def show(self, policy, tag=None, development=None):
+        """The notes of `policy`'s release `tag`; a development build names what it is built from."""
+        if development is not None:
+            text = t("notes.development", entry=development)
+            self.shown = f"Release notes {policy['id']}: development build {development}"
+        else:
+            state, body = notes_for(self.app.catalog.notes, policy["id"], tag) if tag else ("missing", "")
+            text = body if state == "notes" else t("notes.empty" if state == "empty" else "notes.unavailable")
+            self.shown = f"Release notes {policy['id']} {tag}: " + {"notes": f"{len(body)} characters", "empty": "none published",
+                                                                   "missing": "not in the catalogue"}[state]
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", text)
+        self.text.configure(state="disabled")
+        self.links = {"release": release_page(policy, tag) if tag and development is None else None,
+                      "changelog": changelog_page(policy)}
+        self.release_link.pack_forget()
+        self.changelog_link.pack_forget()
+        if self.links["release"]:
+            self.release_link.pack(side="left", padx=(0, 10))
+        self.changelog_link.pack(side="left")
 
 
 class PackageRow:
@@ -94,6 +174,7 @@ class PackageRow:
         ttk.Label(self.footer, textvariable=self.metadata, style="Muted.TLabel").pack(side="left")
         self.download = ttk.Button(self.footer, text=t("packages.download"), command=lambda: app.save_zip(self))
         self.download.pack(side="right")
+        self.notes = NotesView(app, self.frame)
         self.changed = changed
 
     def ticked(self):
@@ -125,7 +206,8 @@ class PackageRow:
             return
         self.border.grid()
         self.status.set(t("packages.installed", version=installed[0] or t("packages.unknown")) if installed else t("packages.notInstalled") if compatible else self.policy["system"])
-        for widget in (self.hint_label, self.version_label, self.language_label, self.versions, self.languages, self.footer):
+        for widget in (self.hint_label, self.version_label, self.language_label, self.versions, self.languages, self.footer,
+                       self.notes.outer):
             widget.grid_remove()
         # While test versions are shown: master and the official branches, after the releases.
         # They are built from source on this computer when installed.
@@ -142,6 +224,7 @@ class PackageRow:
         self.versions.grid(row=2, column=0, sticky="ew")
         self.languages.grid(row=2, column=1, sticky="ew", padx=(8, 0))
         self.footer.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        self.notes.outer.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         self.groups = {}
         for release in self.visible:
             self.groups.setdefault(release["tag"], []).append(release)
@@ -188,7 +271,9 @@ class PackageRow:
                 self.development_language = self.language_codes.get(self.languages.get(), self.languages.get())
             self.metadata.set(t("packages.developmentBuild") if languages is not None else
                               t("development.languagesUnavailable") if failed else t("development.loadingLanguages"))
+            self.notes.show(self.policy, development=self.versions.get())
         elif release:
+            self.notes.show(self.policy, release["tag"])
             self.previous_file = release["file"]
             size = f"{release['size'] / (1024 * 1024):.1f} MiB"
             self.metadata.set(size + ("" if release["channel"] == "release" else " | " + t("packages.testVersion")))
@@ -226,12 +311,15 @@ class PackageRow:
 class App:
     def __init__(self, root, catalog, first=True):
         self.root, self.catalog = root, catalog
+        self.notes_views = []
         self.store = None
         self.info = None
         self.pending = None
         self.busy = False
         # Kept when the window is rebuilt in another language: background lookups still report here.
         self.events = getattr(self, "events", None) or queue.Queue()
+        # Step lines from any thread reach the activity log through the event queue.
+        diagnostics.set_sink(lambda message: self.events.put(("log", message)))
         self.last_phase = ""
         self.development_dialog = None
         # Development builds in the Version lists; kept when the window is rebuilt in another language.
@@ -386,7 +474,7 @@ class App:
         actions.pack(fill="x", pady=(8, 0))
         self.install_button = ttk.Button(actions, text=t("packages.install"), command=self.install, style="Primary.TButton")
         self.install_button.pack(side="right")
-        # Install from a verified local ZIP, folded like the web page's details element.
+        # Install from a local ZIP, folded like the web page's details element.
         tk.Frame(packages, background=theme.LINE, height=1).pack(fill="x", pady=(12, 6))
         self.local_open = tk.BooleanVar(value=False)
         self.local_toggle = ttk.Button(packages, text="▸ " + t("local.title"), style="Link.TButton",
@@ -400,8 +488,14 @@ class App:
         self.local_package = ttk.Combobox(local_row, values=list(catalog.policies), state="readonly", width=20)
         self.local_package.set(next(iter(catalog.policies)))
         self.local_package.pack(side="left")
+        self.local_package.bind("<<ComboboxSelected>>", lambda _event: self.show_local_found())
         self.local_button = ttk.Button(local_row, text=t("local.install"), command=self.install_local, style="Primary.TButton")
         self.local_button.pack(side="right")
+        # What was found in the chosen ZIP, read-only, the same lines as the web page shows.
+        self.local_found = tk.StringVar(value="")
+        self.local_found_label = ttk.Label(self.local, textvariable=self.local_found, style="Muted.TLabel", wraplength=560, justify="left")
+        self.local_found_label.pack(anchor="w", pady=(6, 0))
+        self.local_notes = NotesView(self, self.local, style="Panel.TFrame")  # a published release's notes
         # Installation status panel.
         status_outer, status = theme.panel(bottom, fill="x", pady=(4, 0))
         ttk.Label(status, text=t("status.title"), style="Title.TLabel").pack(anchor="w")
@@ -414,6 +508,11 @@ class App:
         self.log = tk.Text(status, height=4, state="disabled", wrap="word", background=theme.SUNKEN, foreground=theme.TEXT,
                            relief="flat", highlightthickness=1, highlightbackground=theme.LINE, font=("Consolas", 9) if sys.platform == "win32" else ("Menlo", 10) if sys.platform == "darwin" else ("DejaVu Sans Mono", 9))
         # Packed from the bottom first, so a short window shrinks the log and never hides the button.
+        # The debug log, off by default and remembered in the settings file (the web page: updater.debugLog).
+        self.debug_log = tk.BooleanVar(value=i18n.setting("debugLog") is True)
+        diagnostics.set_verbose(self.debug_log.get())
+        self.debug_toggle = ttk.Checkbutton(status, text=t("status.debugLog"), variable=self.debug_log, command=self.toggle_debug)
+        self.debug_toggle.pack(side="bottom", anchor="w", pady=(4, 0))
         ttk.Button(status, text=t("status.saveLog"), command=self.save_log).pack(side="bottom", anchor="w", pady=(6, 0))
         self.log.pack(fill="both", expand=True)
         ttk.Label(bottom, text=t("app.title") + " " + version_label(), style="PageMuted.TLabel").pack(pady=(4, 8))
@@ -560,6 +659,11 @@ class App:
         else:
             self.local.pack_forget()
             self.local_toggle.configure(text="▸ " + t("local.title"))
+
+    def toggle_debug(self):
+        diagnostics.set_verbose(self.debug_log.get())
+        i18n.store_setting("debugLog", self.debug_log.get())
+        self.log_line("Debug log " + ("on" if self.debug_log.get() else "off"))
 
     def log_line(self, text):
         self.log.configure(state="normal")
@@ -777,8 +881,14 @@ class App:
         if not self.store:
             return
         try:
-            self.info = recognise(self.store)
-            self.pending = Installer(self.catalog.policies, self.store).pending()
+            started = time.monotonic()
+            self.info = diagnostics.traced("recognising the card", lambda: recognise(self.store))
+            diagnostics.note(f"Card read: {self.info['system']}" + (f" ({self.info['storage']})" if self.info.get("storage") else "")
+                             + f" in {round((time.monotonic() - started) * 1000)} ms")
+            self.pending = diagnostics.traced("checking for an unfinished installation",
+                                              lambda: Installer(self.catalog.policies, self.store).pending())
+            if self.pending:
+                diagnostics.note(f"Unfinished installation found: {self.pending['phase']}")
         except Exception as error:
             self.status.set(str(error))
             self.log_line(str(error))
@@ -827,7 +937,10 @@ class App:
         self.local_package["values"] = shown
         # Never a package of the other tab: the value is one of the choices shown.
         if self.local_package.get() not in shown:
+            # set() sends no <<ComboboxSelected>>: what was found for the other package goes here,
+            # as the web page's fillLocalPackages does.
             self.local_package.set(shown[0])
+            self.show_local_found()
         self.availability()
 
     def availability(self):
@@ -933,29 +1046,69 @@ class App:
                 return path
             self.worker(save, lambda result: self.log_line(t("status.savedZip", path=result, sha=release["sha256"])))
 
+    def local_version(self, release):
+        """The version shown for a local ZIP; "unknown" when its own files name none."""
+        if release["version"] == UNKNOWN_VERSION:
+            return t("packages.unknown")
+        return release_label(release, {"candidate": t("packages.candidate"), "snapshot": t("packages.snapshot")})
+
+    def show_local_found(self, release=None, check=None):
+        """What was found in a local ZIP, read-only (the web page's #local-found)."""
+        self.local_notes.outer.pack_forget()
+        if release is None:
+            self.local_found.set("")
+            return
+        if check == "official":
+            self.local_notes.show(self.catalog.policies[release["packageId"]], release["tag"])
+            self.local_notes.outer.pack(anchor="w", fill="x", pady=(4, 0))
+        line = {"official": "local.checkOfficial", "checksum": "local.checkChecksum"}.get(check, "local.unverified")
+        self.local_found.set(t("local.version") + ": " + self.local_version(release) + "\n" + t(line))
+        self.local_found_label.configure(style="Warning.TLabel" if check == "unverified" else "Muted.TLabel")
+
     def install_local(self):
+        """The web page's installLocal: choose the ZIP, an optional SHA-256, check the ZIP, show what
+        was found, then one confirmation (with the warning for an unchecked ZIP) before any write."""
         package = self.local_package.get()
         if not self.compatible(package) or self.catalog.policies[package]["system"] != self.system_tab.get():
             return
+        self.show_local_found()
         path = filedialog.askopenfilename(title=t("local.chooseFile"), filetypes=[("ZIP archive", "*.zip")])
         if not path:
             return
-        expected = simpledialog.askstring(t("local.install"), t("local.shaPrompt"),
-                                          parent=self.root)
-        if expected and self.confirm(t("confirm.install", list=Path(path).name)):
-            installer = Installer(self.catalog.policies, self.store, self.report)
-            def run():
-                data = read_zip(path)
-                return local_development_release(self.catalog.policies, package, path, data, expected), data
+        expected = simpledialog.askstring(t("local.install"), t("local.shaPrompt"), parent=self.root)
+        if expected is None:  # Cancel; OK on an empty field checks the ZIP against the catalogue
+            return
+        installer = Installer(self.catalog.policies, self.store, self.report)
+        name = self.catalog.policies[package]["name"]
 
-            def verified(result):
-                release, data = result
-                if confirm_translation_warnings(release, self.root):
-                    self.worker(lambda: installer.install(release, data))
-                else:
-                    self.status.set(t("development.cancelled"))
+        def run():
+            data = read_zip(path)
+            try:
+                release, check = examine_local_zip(self.catalog.policies, package, path, data, expected, self.catalog.releases)
+            except LocalZipError as error:
+                raise ValueError(t(error.key)) from None
+            return release, check, data
 
-            self.worker(run, verified)
+        def examined(result):
+            release, check, data = result
+            self.show_local_found(release, check)
+            line = {"official": "local.checkOfficial", "checksum": "local.checkChecksum"}.get(check, "local.unverifiedShort")
+            self.log_line(t("local.found", name=name, version=self.local_version(release)) + " " + t(line))
+            question = t("confirm.installOn", name=name, version=self.local_version(release), card=self.store.root)
+            # An unchecked ZIP needs its own explicit yes: the warning is part of the question.
+            if check == "unverified":
+                accepted = messagebox.askyesno(t("app.title"), t("local.unverified") + "\n\n" + question,
+                                               icon="warning", default="no", parent=self.root)
+            else:
+                accepted = messagebox.askyesno(t("app.title"), question, parent=self.root)
+            if not accepted or not confirm_translation_warnings(release, self.root):
+                self.status.set(t("local.cancelled"))
+                self.log_line(t("local.cancelled"))
+                return
+            done = t("local.doneUnverified" if check == "unverified" else "local.done")
+            self.worker(lambda: installer.install(release, data), lambda _: (self.status.set(done), self.log_line(done)))
+
+        self.worker(run, examined)
 
     def resume(self, repair):
         if not self.pending:

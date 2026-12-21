@@ -1,6 +1,5 @@
 import type { Catalog, PackageId, Progress, Release } from "./model.js";
-import { validateRelease } from "./catalog.js";
-import { arrayBuffer, isHash, sha256 } from "./hash.js";
+import { arrayBuffer } from "./hash.js";
 import { canSwitchEthos, ethosUsbState, switchEthosToStorage, watchEthos } from "./hid.js";
 import { capabilities, environment } from "./capabilities.js";
 import { bestBuild, type DesktopRelease, pickRelease, rankBuilds, thisComputer } from "./desktop-download.js";
@@ -8,9 +7,12 @@ import { policies, policyFor } from "./policies.js";
 import { emptyHint, preferredRelease, preselected, versionLabel, visibleReleases } from "./selection.js";
 import { language, languages, loadLanguage, phase, t, translatePage } from "./i18n.js";
 import { type CardSession, type CatalogueSource, UpdaterService } from "./service.js";
-import { setTraceSink, setVerbose } from "./trace.js";
+import { debug, setTraceSink, setVerbose } from "./trace.js";
 import { discoverVersionEntries, type VersionEntry, versionEntry } from "./branches.js";
 import { PageUpdate } from "./page-update.js";
+import { examineLocalZip, type LocalZip, LocalZipError } from "./local.js";
+import { UNKNOWN_VERSION } from "./catalog.js";
+import { changelogPage, notesFor, releasePage } from "./release-notes.js";
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => el<HTMLButtonElement>(id);
@@ -60,7 +62,7 @@ function fillLocalPackages() {
   const local = select("local-package"), kept = local.value;
   local.replaceChildren(...Object.values(policies).filter((policy) => policy.system === systemTab).map((policy) => option(policy.id, policy.name)));
   if ([...local.options].some((entry) => entry.value === kept)) local.value = kept;
-  input("local-language").value = local.value === "lua-scripts" ? "all" : "en";
+  showLocalFound(null);
 }
 // Master and the official branches per package, looked up once when test versions are first
 // shown. The desktop app builds and installs them; the page lists them, disabled, so both show
@@ -96,9 +98,10 @@ function logActivity(message: string, head = false) {
   const line = "[" + new Date().toLocaleTimeString() + "] " + message;
   (head ? activityHead : activityLines).push(line);
   const log = el("activity-text");
-  // Long enough for a debug run through a whole card. Appending keeps a long debug run cheap;
-  // the text is rebuilt only when old lines are dropped.
-  if (activityLines.length > 5000) { activityLines.splice(0, 1000); log.textContent = activityHead.concat(activityLines).join("\n") + "\n"; }
+  // Long enough for a debug run through a whole suite installation (about 29 000 lines, as the
+  // desktop app keeps them all). Appending keeps a long debug run cheap; the text is rebuilt only
+  // when old lines are dropped.
+  if (activityLines.length > 60_000) { activityLines.splice(0, 10_000); log.textContent = activityHead.concat(activityLines).join("\n") + "\n"; }
   else log.append(line + "\n");
   log.scrollTop = log.scrollHeight;
   button("save-log").disabled = false;
@@ -280,8 +283,10 @@ function renderPackages() {
     }
     const metadata = document.createElement("span"), download = document.createElement("button");
     download.type = "button"; download.textContent = t("packages.download"); download.className = "secondary";
+    const notes = notesView(id);
     const changeLanguage = () => {
       choice.release = groups.get(versions.value)!.find((release) => release.language === languages.value)!;
+      notes.show(choice.release.tag);
       metadata.textContent = fileSize(choice.release.size) + (choice.release.channel === "release" ? "" : " | " + t("packages.testVersion"));
     };
     const changeVersion = () => {
@@ -310,11 +315,40 @@ function renderPackages() {
     const fields = document.createElement("div"); fields.className = "fields";
     fields.append(field(t("packages.version"), versions), field(t("packages.language"), languages));
     const footer = document.createElement("div"); footer.className = "package-footer"; footer.append(metadata, download);
-    row.append(fields, footer);
+    row.append(fields, footer, notes.box);
     if (includeTest) row.append(developmentNote());
     list.append(row);
   }
   updateAvailability();
+}
+
+/** A link to a GitHub page; only the pages the updater derives itself, never a link from a body. */
+function githubLink(text: string, href: string) {
+  const link = document.createElement("a");
+  link.textContent = text; link.href = href; link.target = "_blank"; link.rel = "noopener noreferrer";
+  return link;
+}
+/** The release notes of one release, collapsed. The body is set as text only: markup in it is
+ * shown as it is written, never parsed as HTML. */
+function notesView(id: PackageId) {
+  // One open at a time (a shared name), as in the desktop app, so the install button stays in view.
+  const box = document.createElement("details"); box.className = "release-notes"; box.name = "release-notes";
+  const summary = document.createElement("summary"); summary.textContent = t("notes.title");
+  const text = document.createElement("pre"); text.className = "notes-text";
+  const links = document.createElement("p"); links.className = "notes-links";
+  box.append(summary, text, links);
+  let shown = "";
+  box.addEventListener("toggle", () => { if (box.open) debug(shown); });
+  const show = (tag: string | null) => {
+    const found = tag ? notesFor(catalogue, id, tag) : { state: "missing" as const };
+    shown = "Release notes " + id + " " + tag + ": " + (found.state === "notes" ? found.body.length + " characters" :
+      found.state === "empty" ? "none published" : "not in the catalogue");
+    text.textContent = found.state === "notes" ? found.body : t(found.state === "empty" ? "notes.empty" : "notes.unavailable");
+    links.replaceChildren();
+    if (tag) links.append(githubLink(t("notes.releasePage"), releasePage(id, tag)), " | ");
+    links.append(githubLink(t("notes.changelog"), changelogPage(id)));
+  };
+  return { box, show };
 }
 
 /** Master and the branches, built from source by the desktop app only; listed disabled so the page
@@ -404,21 +438,46 @@ async function installSelected() {
   result(t("status.installed", { count: selected.length, list: verified.join(", ") }));
 }
 
+/** The version shown for a local ZIP; "unknown" when its own files name none. */
+const localVersion = (release: Release) => release.version === UNKNOWN_VERSION ? t("packages.unknown") : versionLabel(release, { candidate: t("packages.candidate"), snapshot: t("packages.snapshot") });
+/** What was found in a local ZIP, read-only, the same lines as the desktop app shows. */
+function showLocalFound(found: LocalZip | null) {
+  const box = el("local-found");
+  box.hidden = !found;
+  box.classList.toggle("warning", found?.check === "unverified");
+  box.textContent = !found ? "" : t("local.version") + ": " + localVersion(found.release) + "\n" +
+    t(found.check === "official" ? "local.checkOfficial" : found.check === "checksum" ? "local.checkChecksum" : "local.unverified");
+  // A published release shows its notes; any other ZIP has none.
+  if (found?.check === "official") {
+    const notes = notesView(found.release.packageId);
+    notes.show(found.release.tag);
+    box.append(notes.box);
+  }
+}
+
 async function installLocal() {
   const file = input("local-file").files?.[0];
-  const expected = input("local-sha").value.trim().toLowerCase();
-  if (!file || !isHash(expected)) throw new Error(t("error.zipAndHash"));
+  showLocalFound(null);
+  if (!file) throw new Error(t("error.chooseZip"));
   if (file.size > 128 * 1024 * 1024) throw new Error(t("error.zipSize"));
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  if (await sha256(bytes) !== expected) throw new Error(t("error.hashMismatch"));
   const id = select("local-package").value as PackageId;
-  const official = catalogue?.releases.find((release) => release.packageId === id && release.sha256 === expected && release.size === file.size);
-  const release = official ?? validateRelease({ packageId: id, tag: "local", version: input("local-version").value.trim(),
-    language: input("local-language").value.trim().toLowerCase(), channel: "local", asset: file.name, file: "", size: file.size, sha256: expected });
   if (!compatible(id)) throw new Error(t("error.wrongCard"));
-  if (!window.confirm(t("confirm.installOn", { name: policyFor(id).name, version: release.version, card: session!.label }))) return;
+  let found: LocalZip;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try { found = await examineLocalZip(id, file.name, bytes, input("local-sha").value, catalogue?.releases ?? []); }
+  catch (error) { throw error instanceof LocalZipError ? new Error(t(error.key)) : error; }
+  const { release, check } = found;
+  showLocalFound(found);
+  logActivity(t("local.found", { name: policyFor(id).name, version: localVersion(release) }) + " " +
+    t(check === "official" ? "local.checkOfficial" : check === "checksum" ? "local.checkChecksum" : "local.unverifiedShort"));
+  const question = t("confirm.installOn", { name: policyFor(id).name, version: localVersion(release), card: session!.label });
+  // An unchecked ZIP needs its own explicit yes: the warning is part of the question.
+  if (!window.confirm(check === "unverified" ? t("local.unverified") + "\n\n" + question : question)) {
+    result(t("local.cancelled"));
+    return;
+  }
   await service.install(release, bytes, progress);
-  await refreshCard(); finishProgress(t("status.complete")); result(t("local.done"));
+  await refreshCard(); finishProgress(t("status.complete")); result(t(check === "unverified" ? "local.doneUnverified" : "local.done"));
 }
 
 async function resume(file?: File) {
@@ -446,10 +505,10 @@ async function resume(file?: File) {
 }
 
 fillLocalPackages();
-select("local-package").addEventListener("change", () => {
-  input("local-language").value = select("local-package").value === "lua-scripts" ? "all" : "en";
-  updateAvailability();
-});
+select("local-package").addEventListener("change", () => { showLocalFound(null); updateAvailability(); });
+// What was found belongs to that file, package and checksum; a change to any of them clears it.
+input("local-file").addEventListener("change", () => showLocalFound(null));
+input("local-sha").addEventListener("input", () => showLocalFound(null));
 button("choose-card").addEventListener("click", () => void runAction(async () => {
   // Shown while the picker is open and the card is read, which on Android can take a while.
   el("progress-label").textContent = t("card.reading");

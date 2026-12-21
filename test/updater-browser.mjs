@@ -62,7 +62,9 @@ async function newContext(support = true) {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  page.on("dialog", (dialog) => dialog.accept());
+  // Every dialog is accepted unless a check sets page.answerDialog (and reads page.dialogs).
+  page.dialogs = [];
+  page.on("dialog", (dialog) => { page.dialogs.push(dialog.message()); return (page.answerDialog ?? ((d) => d.accept()))(dialog); });
   await page.goto(url);
   await page.waitForFunction(() => !document.querySelector("#catalog-state").textContent.includes("Loading"));
   assert.notEqual(await page.locator("#catalog-state").textContent(), "Catalogue unavailable");
@@ -233,7 +235,12 @@ try {
     const dist = fileURLToPath(new URL("../dist/", import.meta.url));
     await cp(dist, copy, { recursive: true, filter: (source) => !source.slice(dist.length).startsWith("packages") });
     // This copy's catalogue has no Ethos release at all, for the row without releases below.
-    const trimmed = { ...catalog, releases: catalog.releases.filter((release) => release.packageId !== "ethos-suite") };
+    // It also carries release notes: one body with markup in it, one release that published none.
+    const luaRelease = byId("lua-scripts");
+    const quietRelease = catalog.releases.find((release) => release.packageId === "lua-scripts" && release.channel === "release" && release.tag !== luaRelease.tag);
+    const markup = '<img src=x onerror="window.notesRan=1"><script>window.notesRan=2</script>\n## Changes\n- [a link](https://example.org/)';
+    const trimmed = { ...catalog, releases: catalog.releases.filter((release) => release.packageId !== "ethos-suite"),
+      notes: [ { packageId: "lua-scripts", tag: luaRelease.tag, body: markup }, { packageId: "lua-scripts", tag: quietRelease.tag, body: "" } ] };
     await writeFile(path.join(copy, "catalog.json"), JSON.stringify(trimmed));
     const site = await serveSite(0, copy);
     try {
@@ -247,6 +254,22 @@ try {
       await page.waitForFunction(() => !!navigator.serviceWorker.controller);
       await page.waitForFunction(() => !document.querySelector("#catalog-state").textContent.includes("..."));
       check(await page.locator("#page-update").isHidden(), "no update notice on the build the page started with (nor on the worker's first install)");
+      const luaNotes = page.locator('[data-package="lua-scripts"] details.release-notes');
+      check(await luaNotes.count() === 1 && !(await luaNotes.evaluate((box) => box.open)) && await luaNotes.evaluate((box) => box.name) === "release-notes",
+        "each package shows its release notes, collapsed, one panel open at a time");
+      await luaNotes.locator("summary").click();
+      const notesText = luaNotes.locator(".notes-text");
+      check(await notesText.evaluate((box) => box.children.length) === 0 && (await notesText.textContent()) === markup &&
+        await page.evaluate(() => window.notesRan) === undefined,
+        "release notes are plain text: markup in the body is shown as written, never parsed or run");
+      const notesLinks = await luaNotes.locator(".notes-links a").evaluateAll((links) => links.map((link) => [link.href, link.rel, link.target]));
+      const repository = catalog.packages.find((policy) => policy.id === "lua-scripts").repository;
+      check(JSON.stringify(notesLinks) === JSON.stringify([ ["https://github.com/" + repository + "/releases/tag/" + luaRelease.tag, "noopener noreferrer", "_blank"],
+        ["https://github.com/" + repository + "/blob/master/Releases.md", "noopener noreferrer", "_blank"] ]),
+        "the notes link to the release page and the changelog on GitHub, nothing from the body");
+      await page.locator('[data-package="lua-scripts"] select[data-field=version]').selectOption(quietRelease.tag);
+      check((await page.locator('[data-package="lua-scripts"] .notes-text').textContent()) === "This release has no release notes.",
+        "another version shows its own notes; a release without notes says so");
       await page.locator("#tab-ethos").click();
       await page.locator("#include-test").check();
       const ethosRow = page.locator('[data-package="ethos-suite"]');
@@ -293,6 +316,8 @@ try {
   check(/Updater \S+ \| Mozilla/.test(activity) && /Supported: secure=yes, cardAccess=yes/.test(activity), "activity log starts with version, browser and support");
   check(activity.includes("Folder chosen: ") && /Card read: EdgeTX in \d+ ms/.test(activity), "card selection steps are logged");
   check(/read RADIO\/radio\.yml \| \d+ ms/.test(activity) && /open file sdcard\.cpuid \| not there after \d+ ms/.test(activity), "debug log times each card access");
+  check((await edge.page.locator("label:has(#debug-log)").textContent()).trim() === "Debug log: record every step in detail (for a problem report)",
+    "the debug log switch says what it records");
   await edge.page.locator("#debug-log").uncheck();
   check(await edge.page.evaluate(() => localStorage.getItem("updater.debugLog")) === "0", "debug log switch is remembered");
   check(await edge.page.locator("#card-details").textContent().then((text) => text.includes("tx16smk3")), "EdgeTX card and installed software detected");
@@ -358,15 +383,79 @@ try {
   check((await waitOperation(edge.page)).includes("Recovery") && await edge.page.locator("#recovery").isHidden(), "UI resumes interrupted application without download");
   check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.1.0"), "recovered package version verified");
 
-  const localBytes = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.2.0"' });
+  const en = JSON.parse(await readFile(new URL("../i18n/en.json", import.meta.url), "utf8"));
+  // One local ZIP through the form: the SHA-256 field may stay empty, the version is read from the ZIP.
+  const installLocal = async (bytes, sha = "", name = "local.zip") => {
+    edge.page.dialogs = [];
+    await edge.page.locator("#local-sha").fill(sha);
+    await edge.page.locator("#local-file").setInputFiles({ name, mimeType: "application/zip", buffer: Buffer.from(bytes) });
+    await edge.page.locator("#install-local").click();
+    await edge.page.waitForFunction(() => !document.querySelector("#choose-card").disabled, undefined, { timeout: 240_000 });
+    return { message: await edge.page.locator("#result").textContent(), found: await edge.page.locator("#local-found").textContent(),
+      warning: await edge.page.locator("#local-found").evaluate((box) => box.classList.contains("warning")),
+      error: await edge.page.locator("#result").evaluate((box) => box.classList.contains("error")) };
+  };
   await edge.page.locator("#local-panel summary").click();
+  check(await edge.page.locator("#local-version").count() === 0 && await edge.page.locator("#local-language").count() === 0,
+    "the local ZIP form has no Version or Language field");
+  check(!(await edge.page.locator("#local-sha").evaluate((field) => field.required)) &&
+    (await edge.page.locator("#local-sha-hint").textContent()) === en["local.shaHint"], "the SHA-256 field is optional and says so");
+  check(await edge.page.locator("#local-sha").evaluate((field) => { field.value = ""; field.focus(); return true; }) &&
+    (await (async () => { const v = "sha256:" + "a".repeat(64); await edge.page.locator("#local-sha").fill(v);
+      const got = await edge.page.locator("#local-sha").inputValue(); await edge.page.locator("#local-sha").fill(""); return got === v; })()),
+    "a SHA-256 pasted with GitHub's sha256: prefix is not cut off by the field");
   await edge.page.locator("#local-package").selectOption("lua-scripts");
-  await edge.page.locator("#local-version").fill("1.2.0");
-  await edge.page.locator("#local-sha").fill(await sha256(localBytes));
-  await edge.page.locator("#local-file").setInputFiles({ name: "local.zip", mimeType: "application/zip", buffer: Buffer.from(localBytes) });
-  await edge.page.locator("#install-local").click();
-  check((await waitOperation(edge.page)).includes("Local ZIP verified"), "local ZIP verifies and installs through form");
+  const localBytes = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.2.0"' });
+  await edge.page.locator("#debug-log").check();
+  let local = await installLocal(localBytes, await sha256(localBytes));
+  await edge.page.locator("#debug-log").uncheck();
+  const steps = await edge.page.locator("#activity-text").textContent();
+  check(/Local ZIP local\.zip: \d+ bytes, SHA-256 [0-9a-f]{64}/.test(steps) && steps.includes("Local ZIP: the entered SHA-256 matches") &&
+    steps.includes("Install lua-scripts 1.2.0 (local.zip, ") && /reading the archive \| \d+ ms/.test(steps) &&
+    steps.includes("Journal: phase staging") && steps.includes("stage SCRIPTS/RF2/rf2.lua: written") &&
+    /place SCRIPTS\/RF2\/rf2\.lua: (moved|copied)/.test(steps) && /Verifying installation: \d+ files \| \d+ ms/.test(steps) &&
+    /Cleanup: \d+ temporary files/.test(steps), "the debug log names every step of an installation with its file or count and duration");
+  check(!local.error && local.message.includes("Local ZIP verified"), "local ZIP verifies and installs through form");
+  check(local.found === "Version: 1.2.0\n" + en["local.checkChecksum"] && edge.page.dialogs[0].includes("Rotorflight Lua Scripts 1.2.0"),
+    "the version read from the ZIP is shown before the confirmation and named in it");
   check(await read(edge.page, "SCRIPTS/RF2/settings.lua") === "pilot RF2 settings", "settings preserved through recovery and local ZIP");
+
+  local = await installLocal(localBytes, "0".repeat(64));
+  check(local.error && local.message === en["error.hashMismatch"] && edge.page.dialogs.length === 0, "a wrong SHA-256 is refused before any question");
+  local = await installLocal(localBytes, "not a checksum");
+  check(local.error && local.message === en["error.hashFormat"], "a malformed SHA-256 is refused");
+
+  const unknownBytes = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "9.9.9"' });
+  edge.page.answerDialog = (dialog) => dialog.dismiss();
+  local = await installLocal(unknownBytes);
+  check(edge.page.dialogs.length === 1 && edge.page.dialogs[0].startsWith(en["local.unverified"]) && local.warning &&
+    local.found === "Version: 9.9.9\n" + en["local.unverified"], "an empty SHA-256 and no published release: the warning, then a confirmation");
+  check(local.message === en["local.cancelled"] && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.2.0") &&
+    await read(edge.page, "RFUPDATE/transaction.json") === null, "cancelled there, nothing is installed");
+  edge.page.answerDialog = undefined;
+  local = await installLocal(unknownBytes);
+  const unverifiedLog = await edge.page.locator("#activity-text").textContent();
+  check(!local.error && local.message === en["local.doneUnverified"] && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("9.9.9") &&
+    unverifiedLog.includes(en["local.unverifiedShort"]) && !unverifiedLog.split("\n").at(-2).includes("verified and installed"),
+    "confirmed, it installs and neither the result nor the log calls it verified");
+
+  const published = byId("lua-scripts");
+  const publishedBytes = new Uint8Array(await (await fetch(url + published.file)).arrayBuffer());
+  local = await installLocal(publishedBytes, "", "renamed.zip");
+  check(!local.error && local.message.includes("Local ZIP verified") && local.found.includes(en["local.checkOfficial"]) &&
+    local.found.startsWith("Version: " + published.version) && !edge.page.dialogs[0].includes(en["local.unverified"]),
+    "an empty SHA-256 and a published release: treated as that release, without the warning");
+  check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes(published.version), "the published release is on the card");
+  check(await edge.page.locator("#local-found details.release-notes").count() === 1, "a local ZIP that is a published release shows that release's notes");
+
+  const noVersion = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": "return {}" });
+  edge.page.answerDialog = (dialog) => dialog.dismiss();
+  local = await installLocal(noVersion, await sha256(noVersion));
+  check(local.found.startsWith("Version: unknown") && edge.page.dialogs[0].includes("Rotorflight Lua Scripts unknown"),
+    "a package that names no version is shown as unknown");
+  await edge.page.locator("#local-sha").fill("a");
+  check(await edge.page.locator("#local-found").isHidden(), "a changed checksum clears what was found for the earlier one");
+  edge.page.answerDialog = undefined;
   check(edge.errors.length === 0, "EdgeTX UI no uncaught errors");
   await edge.context.close();
 

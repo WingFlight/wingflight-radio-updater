@@ -3,8 +3,12 @@ import { isHash, sha256 } from "./hash.js";
 import { policies, policyFor } from "./policies.js";
 import { validPath } from "./paths.js";
 import { MAX_ARCHIVE_BYTES } from "./zip.js";
+import { validateNotes } from "./release-notes.js";
+import { debug, traced } from "./trace.js";
 
 const channels: readonly Channel[] = ["release", "candidate", "snapshot", "local"];
+/** The version recorded for a local ZIP whose own files name none. */
+export const UNKNOWN_VERSION = "unknown";
 export const tagPattern = /^(release|snapshot)\/([0-9][0-9A-Za-z.-]{0,80})$/;
 
 export function channelForTag(tag: string): Exclude<Channel, "local"> | null {
@@ -38,7 +42,9 @@ function record(value: unknown): Record<string, unknown> {
 export function validateRelease(value: unknown): Release {
   const row = record(value);
   const policy = policyFor(row.packageId);
-  if (typeof row.tag !== "string" || typeof row.version !== "string" || !/^[0-9][0-9A-Za-z.-]{0,80}$/.test(row.version) ||
+  // A local ZIP whose own files name no version is recorded as "unknown".
+  if (typeof row.tag !== "string" || typeof row.version !== "string" ||
+      !(/^[0-9][0-9A-Za-z.-]{0,80}$/.test(row.version) || (row.version === UNKNOWN_VERSION && row.channel === "local")) ||
       typeof row.language !== "string" || !/^(?:all|[a-z]{2}(?:-[a-z]{2})?)$/.test(row.language) ||
       !channels.includes(row.channel as Channel) || typeof row.asset !== "string" || typeof row.file !== "string" ||
       !Number.isSafeInteger(row.size) || Number(row.size) <= 0 || Number(row.size) > MAX_ARCHIVE_BYTES ||
@@ -53,6 +59,7 @@ export function validateRelease(value: unknown): Release {
   } else if (row.file !== "" || row.tag !== "local") {
     throw new Error("Invalid local ZIP metadata.");
   }
+  if (row.unverified !== undefined && (row.unverified !== true || row.channel !== "local")) throw new Error("Invalid local ZIP metadata.");
   if (row.githubAssetId !== undefined && (!Number.isSafeInteger(row.githubAssetId) || Number(row.githubAssetId) <= 0)) throw new Error("Invalid GitHub asset ID.");
   if (row.published !== undefined && (typeof row.published !== "string" || !Number.isFinite(Date.parse(row.published)))) throw new Error("Invalid publish date.");
   return row as unknown as Release;
@@ -83,7 +90,7 @@ export function validateCatalog(value: unknown): Catalog {
     if (release.channel === "local" || unique.has(release.file)) throw new Error("Duplicate or local release in catalogue.");
     unique.add(release.file);
   }
-  return { format: 1, generatedAt: source.generatedAt, packages: Object.values(policies), releases };
+  return { format: 1, generatedAt: source.generatedAt, packages: Object.values(policies), releases, notes: validateNotes(source.notes) };
 }
 
 export async function assertArchive(release: Release, bytes: Uint8Array): Promise<void> {
@@ -132,7 +139,10 @@ export async function downloadRelease(release: Release, base: URL): Promise<{ by
   if (release.channel === "local") throw new Error("Choose a local ZIP.");
   const url = new URL(release.file, base);
   if (url.origin !== base.origin || !url.href.startsWith(base.href)) throw new Error("Package must be hosted with the catalogue.");
-  const bytes = await readResponse(await fetch(url), release.size);
+  const bytes = await traced("download " + release.asset, async () => readResponse(await fetch(url), release.size));
   await assertArchive(release, bytes);
-  return { bytes, verifiedBy: await checkGithubDigest(release) };
+  debug("Download " + release.asset + ": " + bytes.length + " bytes; size and SHA-256 match the catalogue");
+  const verifiedBy = await traced("GitHub digest of " + release.asset, () => checkGithubDigest(release));
+  debug("GitHub digest: " + (verifiedBy === "github" ? "matches" : "not published or not reachable"));
+  return { bytes, verifiedBy };
 }
