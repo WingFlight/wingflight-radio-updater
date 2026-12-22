@@ -1,19 +1,25 @@
 """Native installer using the reviewed catalogue and web-compatible journal."""
+import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 import tempfile
+import time
+from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit, urljoin
 from urllib.request import Request, urlopen
 import zipfile
 import zlib
 
 from diagnostics import debug, is_verbose, note, traced
+from i18n import t
 
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_FILES = 20_000
@@ -182,17 +188,39 @@ def version_label(release, words=None):
     return release["version"] + (f" ({words[channel]})" if channel in ("candidate", "snapshot") else "")
 
 
-def preferred_release(visible, installed=None, previous_file=None):
-    """The kept choice, else the installed version and language, else the installed language, else English."""
+def preferred_release(visible, installed=None, previous_file=None, remembered=None):
+    """The kept choice, else the installed version and language, else the installed language, else the
+    newest version in the language the pilot once chose for this package (`remembered`), else in English.
+    A version without the remembered language is not passed over for an older one that has it."""
+    newest = next((r for r in visible if r.get("language") in ("en", "all")), visible[0] if visible else None)
     version, language = (installed or {}).get("version"), (installed or {}).get("language")
     for test in (lambda r: previous_file is not None and r.get("file") == previous_file,
                  lambda r: r.get("version") == version and r.get("language") == language,
                  lambda r: r.get("language") == language,
-                 lambda r: r.get("language") in ("en", "all")):
+                 lambda r: r.get("tag") == visible[0].get("tag") and r.get("language") == remembered):
         found = next((r for r in visible if test(r)), None)
         if found:
             return found
-    return visible[0] if visible else None
+    return newest
+
+
+def install_reason(card, tab, pending, offline, ticked, ready):
+    """Why "Install selected packages" cannot be pressed, as a translation key; "" when it can. card:
+    the system of the chosen card, None without one; ticked: a package of the open tab is ticked;
+    ready: at least one of those can be had right now."""
+    if card is None:
+        return "reason.noCard"
+    if pending:
+        return "reason.pending"
+    if card == "unknown":
+        return "reason.unknownCard"
+    if card != tab:
+        return "reason.otherCard"
+    if offline:
+        return "reason.offline"
+    if not ticked:
+        return "reason.nothingTicked"
+    return "" if ready else "reason.notReady"
 
 
 def preselected(installed, previous=None):
@@ -376,6 +404,7 @@ class Catalogue:
         self.notes = validate_notes(source.get("notes"))
         self.source = "Bundled packages" if (self.directory / "packages").is_dir() else "Offline catalogue"
         self.urls = {}
+        self.zips = None  # the ZIPs kept from earlier downloads (zip_cache.ZipCache), set by the app
 
     def refresh(self):
         try:
@@ -460,19 +489,38 @@ class Catalogue:
         return release["file"] in self.urls or (
             self.source == "Bundled packages" and (self.directory / release["file"]).is_file())
 
-    def download(self, release):
+    def kept(self, release):
+        """The kept ZIP of a release, only if its size and SHA-256 match the release again."""
+        data = self.zips.get(release) if self.zips else None
+        if data is None:
+            return None
+        try:
+            assert_archive(release, data)
+        except ValueError:
+            debug(f"The kept ZIP is not {release['asset']} (another version, or damaged): not used")
+            return None
+        note(t("status.fromCache", asset=release["asset"]))
+        return data
+
+    def download(self, release, retrying=lambda *_: None):
+        """The verified ZIP of a release: the kept one or a download. `retrying` is called before and
+        after the pause before a lost download is tried again; an error it raises ends the download."""
         release_metadata(release)
         if not self.downloadable(release):
             raise ValueError("Refresh GitHub releases or choose the original local ZIP.")
-        if release["file"] in self.urls:
-            data = traced(f"download {release['asset']}", lambda: fetch(self.urls[release["file"]], release["size"], timeout=120))
+        remote = release["file"] in self.urls
+        kept = self.kept(release) if remote else None
+        if kept is not None:
+            data = kept
+        elif remote:
+            data = traced(f"download {release['asset']}", lambda: fetch_archive(self.urls[release["file"]], release, retrying))
         else:
             def bundled():
                 with (self.directory / release["file"]).open("rb") as handle:
                     return handle.read(release["size"] + 1)
             data = traced(f"read the bundled {release['asset']}", bundled)
         assert_archive(release, data)
-        debug(f"Download {release['asset']}: {len(data)} bytes; size and SHA-256 match the catalogue")
+        debug(f"{'Kept' if kept is not None else 'Download'} {release['asset']}: {len(data)} bytes; size and SHA-256 match the catalogue")
         if self.source == "Hosted catalogue" and "githubAssetId" in release:
             policy = self.policies[release["packageId"]]
             address = f"https://api.github.com/repos/{policy['repository']}/releases/assets/{release['githubAssetId']}"
@@ -485,6 +533,8 @@ class Catalogue:
                     (official.get("digest") and official["digest"] != "sha256:" + release["sha256"])):
                 raise ValueError("GitHub release metadata differs from the hosted catalogue.")
             debug("GitHub digest: " + ("matches" if official is not None and official.get("digest") else "not published or not reachable"))
+        if remote and kept is None and self.zips:
+            self.zips.put(release, data)
         return data
 
 
@@ -499,9 +549,38 @@ def fetch(url, limit, timeout=20):
         if urlsplit(response.geturl()).scheme != "https":
             raise ValueError("Download redirected outside HTTPS.")
         data = response.read(limit + 1)
+        declared = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
     if len(data) > limit:
         raise ValueError("Download exceeds its allowed size.")
+    # read() returns what it has when the connection ends early, without an error.
+    if declared and declared.isdigit() and len(data) < int(declared):
+        raise ConnectionError(f"the connection ended after {len(data)} of {declared} bytes")
     return data
+
+
+RETRY_PAUSES = (1, 3)  # seconds before the second and the third try of a download
+
+
+def connection_lost(error):
+    """Whether a download ended because of the network: no answer, a broken or a stalled connection.
+    An HTTP answer, a refused certificate, a wrong size and a wrong SHA-256 are not."""
+    if isinstance(error, HTTPError) or isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError):
+        return False
+    return isinstance(error, (OSError, http.client.HTTPException))
+
+
+def fetch_archive(url, release, retrying=lambda *_: None):
+    """One release ZIP, tried again after a lost connection only (the web page's fetchArchive)."""
+    for attempt in range(1, len(RETRY_PAUSES) + 2):
+        try:
+            return fetch(url, release["size"], timeout=120)
+        except Exception as error:
+            if not connection_lost(error) or attempt > len(RETRY_PAUSES):
+                raise
+            note(t("status.downloadRetry", asset=release["asset"], error=error, attempt=attempt + 1, tries=len(RETRY_PAUSES) + 1))
+            retrying()
+            time.sleep(RETRY_PAUSES[attempt - 1])
+            retrying()  # Cancel may have been pressed during the pause
 
 
 def assert_archive(release, data):
@@ -668,10 +747,21 @@ class SourceMissing(ValueError):
     """A file of the package is neither in staging nor in place; raised before any change."""
 
 
+@contextlib.contextmanager
+def from_card():
+    """Marks a system error of a card access as one (card_fault.py); it stays the same error."""
+    try:
+        yield
+    except OSError as error:
+        error.from_card = True
+        raise
+
+
 def _card_step(describe, missing=False):
     """Each card access is one traced step, named as on the web page (src/browser-store.ts);
     `missing`: a None answer reads as "not there", as the web page's NotFoundError does."""
     def wrap(method):
+        @from_card()
         def run(self, *args, **kwargs):
             return traced(describe(*args), lambda: method(self, *args, **kwargs), (lambda value: value is None) if missing else None)
         run.__name__, run.__doc__ = method.__name__, method.__doc__
@@ -854,6 +944,7 @@ class CardStore:
         else:
             resolved.unlink()
 
+    @from_card()
     def walk_tree(self, path):
         """Every file and folder below one of the updater's own trees, found in a single walk;
         each entry is checked as resolve() checks a path (no link, no mount, the card's volume).
@@ -881,6 +972,7 @@ class CardStore:
         folders.sort(key=lambda folder: len(folder.parts), reverse=True)
         return files, folders
 
+    @from_card()
     def clear_tree(self, path, files=None, folders=None, tick=lambda: None):
         """Empty one of the updater's own trees (walked by walk_tree) and keep the tree itself."""
         if files is None:
@@ -896,6 +988,15 @@ class CardStore:
             if not stat.S_ISDIR(self.check_chain(folder).st_mode):
                 raise ValueError(f"Unexpected entry in updater staging: {folder.name}")
             folder.rmdir()
+
+
+class SpaceError(ValueError):
+    """The card has too little free space; `key` and `values` name the pilot's text (i18n)."""
+    def __init__(self, needed, free):
+        def megabytes(size):
+            return -(-size // (1024 * 1024))
+        super().__init__(f"Not enough free space on the card: {megabytes(needed - free)} MB more are needed.")
+        self.key, self.values = "error.space", {"needed": megabytes(needed), "missing": megabytes(needed - free)}
 
 
 def cluster_size(root):
@@ -1129,6 +1230,11 @@ class Installer:
         card; after it, the journal stays and Resume finishes the installation."""
         self.policies, self.store, self.stop = policies, store, stop
         self.phase, self.written = "Checking the card", False
+        self.discarding = False  # removing prepared files: once begun, that runs to its end
+        self.journal = None  # the phase of the journal on the card; None before the first is written
+        # What an installation in one go did: files added, replaced, unchanged, removed. A Resume does
+        # not know what the interrupted run found on the card and leaves None. total: the package's files.
+        self.counts, self.total = None, 0
 
         def report(phase, done, total, detail):
             self.phase = phase
@@ -1198,7 +1304,7 @@ class Installer:
         self.store.write(STATE, data)
         if self.store.read(STATE) != data:
             raise ValueError("Updater state verification failed.")
-        tx["phase"] = phase
+        tx["phase"] = self.journal = phase
         debug(f"Journal: phase {phase} ({len(tx['files'])} files)")
 
     def policy(self, release):
@@ -1233,19 +1339,26 @@ class Installer:
         self.store.write(path, data)
         self.verify(path, record)
 
-    def group(self, records, phase, action):
-        self.progress(phase, 0, len(records), "")
+    def group(self, records, phase, action, counted=lambda _record: True):
+        """counted: the files this step has work with; the others report uncounted, since
+        every report is a point where Cancel stops."""
+        total = sum(1 for record in records if counted(record))
+        self.progress(phase, 0, total, "")
 
         def run():
-            for i, record in enumerate(records, 1):
+            done = 0
+            for record in records:
+                counts = counted(record)
                 action(record)
-                self.progress(phase, i, len(records), record["path"])
+                done += counts
+                self.progress(phase, done, total, record["path"])
         traced(f"{phase}: {len(records)} files", run)
 
     def unchanged(self, policy, records):
-        """The files taken for unchanged, by name and size. Entry files are always written: the
-        installation removes them before it restores them, last."""
-        found = []
+        """The files taken for unchanged, by name and size, and how many of the package's names the
+        card holds at all. Entry files are always written: the installation removes them before it
+        restores them, last."""
+        found, present = [], []
         folders = {}
 
         def compare(record):
@@ -1256,14 +1369,15 @@ class Installer:
                     folders[folder.lower()] = {name.lower() for name, kind in self.store.list(folder) if kind == "file"}
                 except (OSError, ValueError):
                     folders[folder.lower()] = set()
-            if (not entry_file(policy, path) and path.rsplit("/", 1)[-1].lower() in folders[folder.lower()]
-                    and self.holds(path, record)):
-                found.append(path)
+            if path.rsplit("/", 1)[-1].lower() in folders[folder.lower()]:
+                present.append(path)
+                if not entry_file(policy, path) and self.holds(path, record):
+                    found.append(path)
 
         self.group(records, "Comparing with the card", compare)
         self.progress("Unchanged files", len(found), len(records), "")
         debug(f"Unchanged: {len(found)} of {len(records)} files")
-        return found
+        return found, len(present)
 
     def source(self, tx, record):
         """Where a file of the package is right now: "staged" (verified in staging) or "placed"
@@ -1308,7 +1422,7 @@ class Installer:
             where[path] = "staged"
             debug(f"stage {path}: written ({record['size']} bytes)")
 
-        self.group(records, "Staging package", stage_file)
+        self.group(records, "Staging package", stage_file, lambda record: not (fresh and record["path"] in unchanged))
         if tx["phase"] == "staging":
             self.save(tx, "ready")
         return where
@@ -1398,12 +1512,12 @@ class Installer:
         told the same and took long on a radio's slow USB storage."""
         total = sum(record["size"] for record in records)
         self.progress(phase, 0, total, "")
-        free = shutil.disk_usage(self.store.root).free
-        needed = space_needed([record["size"] for record in records], cluster_size(self.store.root))
+        with from_card():
+            free = shutil.disk_usage(self.store.root).free
+            needed = space_needed([record["size"] for record in records], cluster_size(self.store.root))
         debug(f"Space check: {needed} bytes needed for {len(records)} files, {free} bytes free")
         if free < needed:
-            missing = -(-(needed - free) // (1024 * 1024))
-            raise ValueError(f"Not enough free space on the card: {missing} MB more are needed.")
+            raise SpaceError(needed, free)
         self.progress(phase, total, total, "")
 
     def repair_reserve(self, records, unchanged):
@@ -1430,6 +1544,9 @@ class Installer:
                 debug(f"replace {path}: same size, other contents")
         self.group([record for record in tx["files"] if not entry_file(policy, record["path"])],
                    "Verifying code and resources", check)
+        if self.counts:
+            self.counts["unchanged"] -= len(replaced)
+            self.counts["replaced"] += len(replaced)
         if replaced:
             note(f"Replaced after the check: {len(replaced)} files of the same size with other contents")
 
@@ -1458,7 +1575,8 @@ class Installer:
             self.write(path, contents[path], record)
             debug(f"place {path}: written ({record['size']} bytes)")
         self.save(tx, "applying")
-        self.group([record for record in tx["files"] if not entry_file(policy, record["path"])], "Installing code and resources", write)
+        self.group([record for record in tx["files"] if not entry_file(policy, record["path"])], "Installing code and resources", write,
+                   lambda record: record["path"] not in unchanged)
         self.verify_code(tx, policy, contents)
         starts = [record for record in tx["files"] if entry_file(policy, record["path"])]
         self.group(starts, "Restoring entry files", write)
@@ -1482,12 +1600,17 @@ class Installer:
 
             self.group(tx["files"], "Verifying staging", locate)
         entries = [entry + suffix for entry in policy["entryFiles"] for suffix in ("", "c", ".crswap", "c.crswap")]
-        for path in entries:
-            if self.store.kind(path) == "directory":
-                raise ValueError(f"A directory blocks an entry file: {path}")
         wanted = {record["path"].lower() for record in tx["files"]}
+        removed = set()
+        for path in entries:
+            kind = self.store.kind(path)
+            if kind == "directory":
+                raise ValueError(f"A directory blocks an entry file: {path}")
+            if kind == "file" and path.lower() not in wanted:  # bytecode, a browser's leftovers
+                removed.add(path.lower())
         stale = [path for tree in policy["replaceTrees"] for path in self.files_in(tree)
                  if not protected(policy, path) and path.lower() not in wanted]
+        removed.update(path.lower() for path in stale)  # an entry file inside a folder of the package is in both
         self.check_destinations(tx, policy, stale)
         # Staged files are moved into place, which takes no new space; the entry files are copied
         # (their staged copies are kept until the end), so their space is checked before any of
@@ -1497,6 +1620,8 @@ class Installer:
         self.check_space([record for record in tx["files"] if entry_file(policy, record["path"])] + reserve, "Checking allocation")
         if tx["phase"] == "ready":
             self.save(tx, "applying")
+        # Cancel stops here for the last time before anything installed is removed.
+        self.progress("Removing obsolete package files", 0, len(stale), "")
         for path in entries:
             if is_verbose() and self.store.kind(path) is not None:  # one more lookup, only for the debug log
                 debug(f"remove entry {path}")
@@ -1504,11 +1629,14 @@ class Installer:
             if self.store.kind(path) is not None:
                 raise ValueError(f"Could not remove the previous entry: {path}")
         debug(f"Obsolete package files: {len(stale)}")
-        for path in stale:
+        for i, path in enumerate(stale, 1):
             if not permitted(policy, path):
                 raise ValueError(f"Refusing to remove an unowned file: {path}")
             self.store.remove(path)
             debug(f"remove obsolete {path}")
+            self.progress("Removing obsolete package files", i, len(stale), path)
+        if self.counts:
+            self.counts["removed"] = len(removed)
         for tree in policy["replaceTrees"]:
             self.prune_empty(tree, policy)
 
@@ -1536,7 +1664,7 @@ class Installer:
                 debug(f"restore entry {path}: already in place")
 
         code = [record for record in tx["files"] if not entry_file(policy, record["path"])]
-        self.group(code, "Installing code and resources", place)
+        self.group(code, "Installing code and resources", place, lambda record: where[record["path"]] == "staged")
         # Every code and resource file, the unchanged ones too, is verified where it now is before
         # the entries that start them return. Only the entries, copied after this, are then left.
         self.verify_code(tx, policy, contents)
@@ -1546,13 +1674,16 @@ class Installer:
 
     def install(self, release, data):
         self.written = False  # one Installer may install several packages, one after the other
+        self.journal, self.counts = None, None
         debug(f"Install {release['packageId']} {release['version']} ({release['asset']}, {len(data)} bytes)")
         policy = self.policy(release)
         if self.pending():
             raise ValueError("Finish or cancel the existing updater transaction first.")
         records, contents, count = traced("reading the archive", lambda: prepare(policy, release, data))
         debug(f"Archive: {len(records)} files, {count} protected left out; SHA-256 and size match")
-        unchanged = self.unchanged(policy, records)
+        unchanged, present = self.unchanged(policy, records)
+        self.total = len(records)
+        self.counts = dict(added=len(records) - present, replaced=present - len(unchanged), unchanged=len(unchanged), removed=0)
         kept = set(unchanged)
         # Before the first card write: staging needs the space of every file it writes. The entry files
         # count twice, since they are copied from staging (after a direct installation by a resume).
@@ -1577,6 +1708,7 @@ class Installer:
         if not tx:
             raise ValueError("There is no interrupted installation.")
         self.written = True  # the journal is on the card: a stop leaves it there, as it was found
+        self.journal, self.counts, self.total = tx["phase"], None, len(tx["files"])
         debug(f"Resume: journal phase {tx['phase']}, {len(tx['files'])} files, {'with' if data is not None else 'without'} the ZIP")
         policy = self.policy(tx["release"])
         if tx["phase"] == "staging" and data is None and recover is not None:
@@ -1607,7 +1739,7 @@ class Installer:
         tx = self.pending()
         if not tx:
             raise ValueError("There is no interrupted installation.")
-        self.written = True
+        self.written, self.journal = True, tx["phase"]
         self.policy(tx["release"])
         if tx["phase"] not in ("staging", "ready"):
             raise ValueError("The existing installation has been modified. Resume the update.")

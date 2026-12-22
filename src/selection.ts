@@ -48,12 +48,29 @@ export function versionLabel(release: Pick<Release, "channel" | "version">, word
   return release.version + (release.channel === "candidate" ? " (" + words.candidate + ")" : release.channel === "snapshot" ? " (" + words.snapshot + ")" : "");
 }
 
-/** The kept choice, else the installed version and language, else the installed language, else English. */
-export function preferredRelease(visible: Release[], installed?: Installed | null, previousFile?: string): Release | undefined {
+/** The kept choice, else the installed version and language, else the installed language, else the
+ * newest version in the language the pilot once chose for this package (`remembered`), else in English.
+ * A version without the remembered language is not passed over for an older one that has it. */
+export function preferredRelease(visible: Release[], installed?: Installed | null, previousFile?: string, remembered?: string | null): Release | undefined {
+  const newest = visible.find((release) => release.language === "en" || release.language === "all") ?? visible[0];
   return visible.find((release) => release.file === previousFile) ??
     visible.find((release) => release.version === installed?.version && release.language === installed?.language) ??
     visible.find((release) => release.language === installed?.language) ??
-    visible.find((release) => release.language === "en" || release.language === "all") ?? visible[0];
+    visible.find((release) => release.tag === visible[0]?.tag && release.language === remembered) ?? newest;
+}
+
+/** Why "Install selected packages" cannot be pressed, as a translation key; "" when it can. `card`: the
+ * system of the chosen card, null without one; `ticked`: a package of the open tab is ticked; `ready`:
+ * at least one of those can be had right now. */
+export function installReason({ card, tab, pending, offline, ticked, ready }:
+    { card: string | null; tab: string; pending: boolean; offline: boolean; ticked: boolean; ready: boolean }): string {
+  if (card === null) return "reason.noCard";
+  if (pending) return "reason.pending";
+  if (card === "unknown") return "reason.unknownCard";
+  if (card !== tab) return "reason.otherCard";
+  if (offline) return "reason.offline";
+  if (!ticked) return "reason.nothingTicked";
+  return ready ? "" : "reason.notReady";
 }
 
 /** A package already on the card starts ticked; a choice the pilot made is kept. */

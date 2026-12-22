@@ -12,12 +12,16 @@ import webbrowser
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from core import (Cancelled, CardStore, Catalogue, Installer, MAX_ARCHIVE, SourceMissing, DEVELOPMENT_BUILDER, EDGETX_ADVICE, UNKNOWN_VERSION, LocalZipError, edgetx_level, empty_hint, fetch, preferred_release,
+from core import (Cancelled, CardStore, Catalogue, Installer, MAX_ARCHIVE, SourceMissing, SpaceError, DEVELOPMENT_BUILDER, EDGETX_ADVICE, UNKNOWN_VERSION, LocalZipError, edgetx_level, empty_hint, fetch, install_reason, preferred_release,
                   changelog_page, notes_for, release_page,
                   preselected, recognise, visible_releases, version_label as release_label)
+import steps
 import theme
+from run_view import RunView
 import detect
 import ethos_usb
+from card_fault import may_be_card_fault
+from zip_cache import ZipCache
 import update_check
 import i18n
 from i18n import t
@@ -154,6 +158,8 @@ class PackageRow:
         self.development = {}
         self.previous_development = None
         self.development_language = None  # the language chosen for a development build
+        self.chosen_language = None  # the language chosen by hand since the card was chosen
+        self.installed_language = None
         self.status = tk.StringVar(value=policy["system"])
         self.hint = tk.StringVar()
         self.metadata = tk.StringVar()
@@ -171,8 +177,8 @@ class PackageRow:
         self.versions, self.languages = [ttk.Combobox(self.frame, state="readonly", width=26) for _ in range(2)]
         self.version_label = ttk.Label(self.frame, text=t("packages.version"), style="Panel.TLabel")
         self.language_label = ttk.Label(self.frame, text=t("packages.language"), style="Panel.TLabel")
-        self.versions.bind("<<ComboboxSelected>>", lambda _event: self.change_version())
-        self.languages.bind("<<ComboboxSelected>>", lambda _event: self.change_language())
+        self.versions.bind("<<ComboboxSelected>>", lambda _event: (self.change_version(), self.chosen_by_hand()))
+        self.languages.bind("<<ComboboxSelected>>", lambda _event: (self.language_chosen(), self.chosen_by_hand()))
         self.footer = ttk.Frame(self.frame, style="Row.TFrame")
         ttk.Label(self.footer, textvariable=self.metadata, style="Muted.TLabel").pack(side="left")
         self.download = ttk.Button(self.footer, text=t("packages.download"), command=lambda: app.save_zip(self))
@@ -184,15 +190,23 @@ class PackageRow:
         self.touched = True
         self.changed()
 
+    def chosen_by_hand(self):
+        """A version, a development build or a language the pilot chose is meant to be installed: it
+        ticks the package once a card is chosen. Nothing else does; the tick can be taken away again."""
+        if self.app.compatible(self.policy["id"]):
+            self.checked.set(True)
+            self.ticked()
+
     def forget(self):
         """A new card: the choice goes back to the rule, as on the web page."""
         self.previous_file = None
         self.previous_development = None
-        self.development_language = None
+        self.development_language = self.chosen_language = None
         self.touched = False
         self.versions.set("")
 
     def load(self, releases, installed, compatible, include_test):
+        self.installed_language = installed[1] if installed else None
         old = self.selected()
         if old is None and self.previous_file:
             old = {"file": self.previous_file}
@@ -234,7 +248,7 @@ class PackageRow:
         self.labels = {release_label(entries[0], self.words): tag for tag, entries in self.groups.items()}
         self.versions["values"] = tuple(self.labels) + tuple(self.development)
         preferred = preferred_release(self.visible, {"version": installed[0], "language": installed[1]} if installed else None,
-                                      old["file"] if old else None)
+                                      old["file"] if old else None, self.remembered_languages().get(self.policy["id"]))
         # A development build stays chosen while it is offered (the same commit, or the same branch).
         branch = next((label for label, row in self.development.items() if kept and row.name == kept.name), None)
         self.versions.set(branch or (release_label(preferred, self.words) if preferred else next(iter(self.development))))
@@ -256,14 +270,27 @@ class PackageRow:
             rows = self.groups.get(self.labels.get(self.versions.get()), [])
         languages = tuple(dict.fromkeys(r["language"] for r in rows))
         current = self.language_codes.get(self.languages.get(), self.languages.get())
-        # A development build keeps the language chosen for it over the release's language.
-        order = (self.development_language, current, language) if branch is not None else (language, current)
+        # A development build keeps the language chosen for it; else the one chosen by hand, the card's and
+        # the one remembered come before the release's, which may not have had them.
+        order = (self.development_language, self.chosen_language, self.installed_language,
+                 self.remembered_languages().get(self.policy["id"]), current, language) if branch is not None else (language, current)
         chosen = next((lang for lang in order + ("en", "all") if lang in languages), languages[0] if languages else "")
         everything = t("packages.languageAll")
         self.language_codes = {(everything if lang == "all" else lang): lang for lang in languages}
         self.languages["values"] = tuple(self.language_codes)
         self.languages.set(everything if chosen == "all" else chosen)
         self.change_language()
+
+    def language_chosen(self):
+        """The pilot chose a language by hand: remembered for this package (the web page: updater.packageLanguages)."""
+        self.change_language()
+        self.chosen_language = self.language_codes.get(self.languages.get(), self.languages.get())
+        i18n.store_setting("packageLanguages", {**self.remembered_languages(), self.policy["id"]: self.chosen_language})
+
+    @staticmethod
+    def remembered_languages():
+        stored = i18n.setting("packageLanguages")
+        return stored if isinstance(stored, dict) else {}
 
     def change_language(self):
         release = self.selected()
@@ -320,6 +347,9 @@ class App:
         self.pending = None
         self.busy = False
         self.stop = None  # the Cancel of the running action on the card, if it has one
+        self.prepared = None  # the Installer made last
+        self.running = None  # the Installer of the running action, if it has one
+        self.closing = self.asking = False  # the pilot chose to close during an installation; is being asked
         # Kept when the window is rebuilt in another language: background lookups still report here.
         self.events = getattr(self, "events", None) or queue.Queue()
         # Step lines from any thread reach the activity log through the event queue.
@@ -334,6 +364,8 @@ class App:
         root.geometry("1100x880")
         root.minsize(900, 700)
         root.protocol("WM_DELETE_WINDOW", self.close)
+        if sys.platform == "darwin":
+            root.createcommand("::tk::mac::Quit", self.close)  # Cmd-Q and Quit in the menu
         family = theme.apply(root)
         # Header bar: the same wordmark, subtitle and refresh action as the web page.
         header = ttk.Frame(root, style="Header.TFrame", padding=(22, 12))
@@ -371,9 +403,13 @@ class App:
         area.pack(fill="both", expand=True)
         page = ttk.Frame(page_holder, padding=(22, 0, 22, 8))
         page.pack(fill="both", expand=True)
-        ttk.Label(top, text=t("intro.title"), style="Intro.TLabel").pack(anchor="w")
-        ttk.Label(top, text=t("intro.text"),
+        self.intro = ttk.Frame(top)
+        self.intro.pack(fill="x")
+        ttk.Label(self.intro, text=t("intro.title"), style="Intro.TLabel").pack(anchor="w")
+        ttk.Label(self.intro, text=t("intro.text"),
                   style="PageMuted.TLabel").pack(anchor="w", pady=(0, 12))
+        self.top_first = ttk.Frame(top)  # keeps the place of the intro
+        self.top_first.pack()
         # Filled by the start-up check when a newer updater is published.
         self.update_notice = ttk.Label(top, style="Notice.TLabel", cursor="hand2")
         self.update_url = None
@@ -403,10 +439,19 @@ class App:
         line.pack(fill="x")
         self.status = tk.StringVar(value=t("status.ready"))
         self.stop_button = ttk.Button(line, text=t("action.cancel"), command=self.stop_action)
-        ttk.Label(line, textvariable=self.status, style="Panel.TLabel", wraplength=900).grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        self.status_label = ttk.Label(line, textvariable=self.status, style="Panel.TLabel", wraplength=900)
+        self.status_label.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         line.columnconfigure(0, weight=1)  # a long status gives way; Cancel keeps its own column
         self.progress = ttk.Progressbar(action, mode="determinate")
         self.progress.pack(fill="x")
+        # The steps of a running installation take the place of the status line and the bar (run_view.py);
+        # kept, with what came out of it, when the window is rebuilt in another language.
+        self.run_head = ttk.Frame(line, style="Panel.TFrame")
+        self.run_box = ttk.Frame(action, style="Panel.TFrame")
+        self.view = getattr(self, "view", None) or RunView(self.show_run, self.short_window)
+        action.bind("<Configure>", lambda event: self.status_label.configure(wraplength=max(300, event.width - 40)))
+        self.view.attach(self.run_head, self.run_box)
+        self.root.bind("<Configure>", lambda event: self.view.resized() if event.widget is self.root else None)
         layout = ttk.Frame(page)
         layout.pack(fill="x")
         self.page_layout = layout
@@ -481,7 +526,8 @@ class App:
         self.source_body = ttk.Frame(packages, style="Panel.TFrame")
         self.source_body.pack(fill="x")
         self.download = ttk.Frame(self.source_body, style="Panel.TFrame")
-        self.include_test = tk.BooleanVar(value=False)
+        # Remembered in the settings file (the web page: updater.includeTest).
+        self.include_test = tk.BooleanVar(value=i18n.setting("includeTest") is True)
         self.test_toggle = ttk.Checkbutton(self.download, text=t("packages.includeTest"),
                                            variable=self.include_test, command=self.toggle_test)
         self.test_toggle.pack(anchor="w", pady=(8, 2))
@@ -496,6 +542,11 @@ class App:
         actions.pack(fill="x", pady=(8, 0))
         self.install_button = ttk.Button(actions, text=t("packages.install"), command=self.install, style="Primary.TButton")
         self.install_button.pack(side="right")
+        # Why the install button is grey, beside it (the web page's install-reason).
+        self.install_reason = ttk.Label(actions, style="Muted.TLabel", wraplength=330, justify="right")
+        self.install_reason.pack(side="right", padx=(8, 10))
+        self.clear_button = ttk.Button(actions, text=t("packages.clearCache"), command=self.clear_cache)
+        self.clear_button.pack(side="left")
         # Install from a local ZIP.
         self.local = ttk.Frame(self.source_body, style="Panel.TFrame")
         ttk.Label(self.local, text=t("local.text"), style="Muted.TLabel", wraplength=560, justify="left").pack(anchor="w", pady=(8, 0))
@@ -511,16 +562,20 @@ class App:
         self.show_source()
         # The activity log; the status itself is below the tabs, and the page gets the room.
         status_outer, status = theme.panel(bottom, fill="x", pady=(4, 0))
-        ttk.Label(status, text=t("status.log"), style="Strong.TLabel").pack(anchor="w", pady=(0, 4))
-        self.log = tk.Text(status, height=4, state="disabled", wrap="word", background=theme.SUNKEN, foreground=theme.TEXT,
+        # Closed until the pilot opens it or something goes wrong, as on the web page.
+        self.log_toggle = ttk.Button(status, style="Link.TButton", command=lambda: self.open_log(not self.log_open))
+        self.log_toggle.pack(anchor="w")
+        self.log_body = ttk.Frame(status, style="Panel.TFrame")
+        self.open_log(getattr(self, "log_open", False))
+        self.log = tk.Text(self.log_body, height=4, state="disabled", wrap="word", background=theme.SUNKEN, foreground=theme.TEXT,
                            relief="flat", highlightthickness=1, highlightbackground=theme.LINE, font=("Consolas", 9) if sys.platform == "win32" else ("Menlo", 10) if sys.platform == "darwin" else ("DejaVu Sans Mono", 9))
         # Packed from the bottom first, so a short window shrinks the log and never hides the button.
         # The debug log, off by default and remembered in the settings file (the web page: updater.debugLog).
         self.debug_log = tk.BooleanVar(value=i18n.setting("debugLog") is True)
         diagnostics.set_verbose(self.debug_log.get())
-        self.debug_toggle = ttk.Checkbutton(status, text=t("status.debugLog"), variable=self.debug_log, command=self.toggle_debug)
+        self.debug_toggle = ttk.Checkbutton(self.log_body, text=t("status.debugLog"), variable=self.debug_log, command=self.toggle_debug)
         self.debug_toggle.pack(side="bottom", anchor="w", pady=(4, 0))
-        ttk.Button(status, text=t("status.saveLog"), command=self.save_log).pack(side="bottom", anchor="w", pady=(6, 0))
+        ttk.Button(self.log_body, text=t("status.saveLog"), command=self.save_log).pack(side="bottom", anchor="w", pady=(6, 0))
         self.log.pack(fill="both", expand=True)
         ttk.Label(bottom, text=t("app.title") + " " + version_label(), style="PageMuted.TLabel").pack(pady=(4, 8))
         self.render()
@@ -529,6 +584,8 @@ class App:
             root.after(200, self.refresh)
             root.after(400, self.check_for_update)
             root.after(300, lambda: self.scan(choose_single=True))
+            if self.include_test.get():
+                self.discover_development()
         elif getattr(self, "newer", None):
             self.show_update(self.newer)
 
@@ -598,6 +655,7 @@ class App:
         self.render()
 
     def toggle_test(self):
+        i18n.store_setting("includeTest", self.include_test.get())
         if self.include_test.get():
             self.discover_development()
         self.render()
@@ -665,7 +723,7 @@ class App:
         self.kept_tab = self.system_tab.get()
         self.kept_sources = dict(self.source_tabs)
         rows = {row.policy["id"]: (row.selected()["file"] if row.selected() else row.previous_file, row.checked.get(), row.touched,
-                                   row.selected_branch() or row.previous_development, row.development_language)
+                                   row.selected_branch() or row.previous_development, row.development_language, row.chosen_language)
                 for row in self.rows}
         progress = (self.progress["value"], self.progress["maximum"])
         status = self.status.get()
@@ -676,7 +734,7 @@ class App:
         self.include_test.set(kept[3])
         for row in self.rows:
             if row.policy["id"] in rows:
-                row.previous_file, checked, row.touched, row.previous_development, row.development_language = rows[row.policy["id"]]
+                row.previous_file, checked, row.touched, row.previous_development, row.development_language, row.chosen_language = rows[row.policy["id"]]
                 row.versions.set("")  # the next render takes the kept choice, not the fresh default
                 if row.touched:
                     row.checked.set(checked)
@@ -699,6 +757,14 @@ class App:
         i18n.store_setting("debugLog", self.debug_log.get())
         self.log_line("Debug log " + ("on" if self.debug_log.get() else "off"))
 
+    def open_log(self, shown):
+        self.log_open = shown
+        self.log_toggle.configure(text=("▾ " if shown else "▸ ") + t("status.log"))
+        if shown:
+            self.log_body.pack(fill="both", expand=True, pady=(4, 0))
+        else:
+            self.log_body.pack_forget()
+
     def log_line(self, text):
         self.log.configure(state="normal")
         self.log.insert("end", f"[{datetime.now():%H:%M:%S}] {text}\n")
@@ -713,9 +779,44 @@ class App:
             except OSError as error:
                 messagebox.showerror(t("status.saveLog"), str(error))
 
-    def report(self, phase, done, total, detail):
+    def show_run(self, shown, over):
+        """The steps instead of the plain status line and its bar; the line again below them once the
+        run is over, with what came out of it."""
+        if shown:
+            self.run_head.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+            self.run_box.pack(fill="x")
+            self.progress.pack_forget()
+        else:
+            self.run_head.grid_remove()
+            self.run_box.pack_forget()
+            self.progress.pack(fill="x")
+        if shown and not over:
+            self.status_label.grid_remove()
+        else:
+            self.status_label.grid(row=1 if shown else 0, column=0, columnspan=2 if shown else 1, sticky="ew", pady=(0, 4))
+        # A short window needs the room: Resume is on the scrolling page below the steps.
+        if shown and self.short_window():
+            self.intro.pack_forget()
+        elif not self.intro.winfo_manager():
+            self.intro.pack(fill="x", side="top", before=self.top_first)
+
+    def short_window(self):
+        return self.root.winfo_height() < 860
+
+    def tell_view(self, method, *args, **values):
+        """From the thread of the action: the step display is drawn by the window's own."""
+        self.events.put(("view", (method, args, values)))
+
+    def package_about(self, release, branch=None):
+        """How the step display names a package, and whether the card holds a version of it."""
+        package = release["packageId"]
+        version = f"{branch.name} {branch.commit[:7]}" if branch else "" if release["version"] == UNKNOWN_VERSION else release["version"]
+        return dict(name=self.catalog.policies[package]["name"], version=version,
+                    installed=bool(self.info and package in self.info["packages"]))
+
+    def report(self, phase, done, total, detail, journal=steps.KEEP):
         # Stamped where the work happens, so the time a phase took does not depend on the window.
-        self.events.put(("progress", (phase, done, total, detail, time.monotonic())))
+        self.events.put(("progress", (phase, done, total, detail, time.monotonic(), journal)))
 
     def close_phase(self, now=None):
         """Log how long the phase that just ended took (shared with the web page: status.phaseTook)."""
@@ -729,7 +830,11 @@ class App:
         if self.busy:
             return
         self.busy = True
+        if self.view.over:  # what an earlier action left there
+            self.view.clear()
         self.stop = stop
+        # Noted here: a discard gives up its Cancel (`Installer.stop`) once it removes files.
+        self.running = self.prepared if stop is not None and self.prepared is not None and self.prepared.stop is stop else None
         self.installed_now = 0  # packages this action has finished installing
         self.last_phase = ""
         self.availability()
@@ -740,7 +845,7 @@ class App:
             except Cancelled as stopped:
                 self.events.put(("cancelled", (stopped.phase, stopped.written)))
             except Exception as error:
-                self.events.put(("error", str(error)))
+                self.events.put(("error", error))
         threading.Thread(target=execute, daemon=True).start()
 
     def stop_action(self):
@@ -750,11 +855,14 @@ class App:
         self.stop.set()
         diagnostics.note(t("action.cancelling"))
         self.status.set(t("action.cancelling"))
+        self.view.cancelling()
         self.availability()
 
     def installer(self):
         """An Installer for one action on the card, with its own Cancel."""
-        return Installer(self.catalog.policies, self.store, self.report, threading.Event())
+        installer = Installer(self.catalog.policies, self.store, lambda *event: self.report(*event, installer.journal), threading.Event())
+        self.prepared = installer
+        return installer
 
     def poll(self):
         try:
@@ -794,8 +902,13 @@ class App:
                             row.checked.set(False)
                             row.touched = True
                     continue
+                if event == "view":
+                    method, args, values = value
+                    getattr(self.view, method)(*args, **values)
+                    continue
                 if event == "progress":
-                    phase, done, total, detail, stamp = value
+                    phase, done, total, detail, stamp, journal = value
+                    self.view.progress(phase, done, total, journal)
                     if phase != self.last_phase:
                         self.close_phase(stamp)
                         self.log_line(t("status.unchanged", count=done, total=total) if phase == "Unchanged files" else i18n.phase(phase))
@@ -807,6 +920,14 @@ class App:
                     self.busy = False
                     self.stop = None
                     self.close_phase()
+                    if event in ("cancelled", "error"):  # before a message box holds the window up
+                        self.view.end("stopped" if event == "cancelled" else "failed")
+                    if self.closing:
+                        # The card is left as after any stop; nothing further is started or read.
+                        if event == "error":
+                            messagebox.showerror(t("app.title"), self.error_text(value))
+                        self.root.destroy()
+                        return
                     if event == "cancelled":
                         # Stopped after the current file or step; the card is read again, so an
                         # installation that had begun to write offers Resume.
@@ -817,12 +938,14 @@ class App:
                         message = t(key, count=self.installed_now)
                         self.status.set(message)
                         self.log_line(message)
-                        self.inspect()
+                        self.inspect_after()
                     elif event == "error":
+                        self.open_log(True)  # it shows what led to the error
+                        value = self.error_text(value)
                         self.status.set(value)
                         self.log_line(value)
                         messagebox.showerror(t("app.title"), value)
-                        self.inspect()
+                        self.inspect_after()
                     else:
                         callback, result = value
                         if callback:
@@ -830,11 +953,19 @@ class App:
                         # The callback may have started the next step (the install after the
                         # download): the card is not read while that writes to it, but after it.
                         if not self.busy:
+                            self.view.done()
                             self.inspect()
                     self.availability()
         except queue.Empty:
             pass
+        self.view.tick()
         self.root.after(70, self.poll)
+
+    @staticmethod
+    def error_text(error):
+        if isinstance(error, SpaceError):
+            return t(error.key, **error.values)
+        return str(error) + ("\n\n" + t("error.cardCheck") if may_be_card_fault(error) else "")
 
     def refresh(self):
         self.status.set(t("catalogue.loadingGithub"))
@@ -937,6 +1068,7 @@ class App:
                         messagebox.showwarning(t("card.choose"), t("ethos.otherDrive", path=preferred))
                 pending = Installer(self.catalog.policies, candidate).pending()
                 self.store, self.info, self.pending = candidate, info, pending
+                self.view.clear()  # what an earlier action left there was about the card then
                 for row in self.rows:
                     row.forget()
                 self.log_line(t("status.selected", path=path, system=info["system"]))
@@ -959,10 +1091,16 @@ class App:
             if self.pending:
                 diagnostics.note(f"Unfinished installation found: {self.pending['phase']}")
         except Exception as error:
+            self.open_log(True)
             self.status.set(str(error))
             self.log_line(str(error))
             self.store, self.info, self.pending = None, None, None
         self.render()
+
+    def inspect_after(self):
+        """Reads the card again after an action that did not finish, and says what is on it."""
+        self.inspect()
+        self.view.card_read(steps.UNREADABLE if self.store is None else self.pending["phase"] if self.pending else None)
 
     def local_ready(self):
         """A local ZIP is taken on the tab of the chosen card, with nothing interrupted; its package
@@ -1041,14 +1179,17 @@ class App:
         state(self.switch_ethos, enabled)
         self.found.configure(state="readonly" if enabled else "disabled")
         state(self.refresh_button, enabled)
+        state(self.clear_button, enabled and self.catalog.zips is not None)
         state(self.development_button, enabled)
         state(self.test_toggle, enabled)
         for tab in (*self.tab_buttons.values(), *self.source_buttons.values()):
             state(tab, enabled)
-        state(self.install_button, ready and any(
-            row.checked.get() and self.compatible(row.policy["id"]) and row.on_tab() and (
-                row.selected_development() or (row.selected() and self.catalog.downloadable(row.selected())))
-            for row in self.rows))
+        ticked = [row for row in self.rows if row.checked.get() and self.compatible(row.policy["id"]) and row.on_tab()]
+        reason = install_reason(self.info["system"] if self.store is not None and self.info else None, self.system_tab.get(),
+                                self.pending is not None, False, bool(ticked), any(
+            row.selected_development() or (row.selected() and self.catalog.downloadable(row.selected())) for row in ticked))
+        state(self.install_button, enabled and not reason)
+        self.install_reason.configure(text=t(reason, system=self.info["system"] if self.info else "") if enabled and reason else "")
         state(self.local_button, ready and self.local_ready())
         state(self.resume_button, enabled and self.pending is not None)
         state(self.repair_button, enabled and self.pending is not None and self.pending["phase"] != "complete")
@@ -1097,36 +1238,72 @@ class App:
             return
         policies, store = self.catalog.policies, self.store
 
+        stop = threading.Event()
+
+        def report(*progress):
+            self.report(*progress)
+            check_stop()
+
+        def check_stop():
+            if stop.is_set():  # nothing is written to the card before every package is here
+                raise Cancelled(t("status.downloading"), False)
+
+        about = [self.package_about(release or dict(packageId=package, version=""), branch) for package, release, branch, _ in chosen]
+        for entry in about:
+            entry["way"] = "staged" if entry["installed"] else "direct"
+
         def fetch_all():
             packages = []
-            for package, release, branch, language in chosen:
+            for i, (package, release, branch, language) in enumerate(chosen, 1):
+                source = "download" if release else "build"
+                self.tell_view("begin", **about[i - 1], source=source, index=i, count=len(chosen))
+                self.tell_view("enter", source)
+                check_stop()
                 if release:
                     self.report(t("status.downloading"), 0, 1, release["asset"])
-                    packages.append((release, self.catalog.download(release)))
+                    packages.append((release, self.catalog.download(release, check_stop)))
                 else:
                     self.events.put(("log", t("development.building", branch=branch.name, commit=branch.commit[:7])))
-                    built, data = download_and_build(policies, package, branch, language, self.report)
+                    built, data = download_and_build(policies, package, branch, language, report)
                     self.events.put(("log", t("development.built", branch=branch.name, commit=branch.commit[:7], sha=built["sha256"])))
                     packages.append((built, data))
+            check_stop()
             return packages
 
         def install_all(packages):
+            if stop.is_set():  # pressed after the last download, before the window heard of its end
+                self.worker(check_stop, stop=stop)
+                return
             # Ethos sources may leave translation markers; the pilot decides, as in the dialog.
-            packages = [(release, data) for release, data in packages if confirm_translation_warnings(release, self.root)
+            packages = [(release, data, entry) for (release, data), entry in zip(packages, about) if confirm_translation_warnings(release, self.root)
                         or self.log_line(t("development.cancelled"))]
             if not packages:
+                self.view.clear()
                 return
             installer = self.installer()
 
             def run():
-                for release, data in packages:
+                for i, (release, data, entry) in enumerate(packages, 1):
+                    self.tell_view("begin", **entry, source="build" if release.get("sourceBuild") else "download", index=i, count=len(packages))
+                    self.tell_view("enter", "compare")
                     install_kept(installer, release, data)
+                    self.tell_view("summary", installer.total, installer.counts)
                     # As on the web page: each package is unticked as soon as it is installed,
                     # so a later failure does not offer it again.
                     self.events.put(("installed", release["packageId"]))
             self.worker(run, lambda _result: self.status.set(t("status.complete")), stop=installer.stop)
 
-        self.worker(fetch_all, install_all)
+        self.worker(fetch_all, install_all, stop=stop)
+
+    def clear_cache(self):
+        try:
+            self.catalog.zips.clear()
+        except OSError as error:
+            messagebox.showerror(t("packages.clearCache"), str(error))
+            return
+        self.view.clear()
+        self.status.set(t("status.cacheCleared"))
+        self.log_line(t("status.cacheCleared"))
 
     def save_zip(self, row):
         release = row.selected()
@@ -1205,7 +1382,13 @@ class App:
                 self.log_line(t("local.cancelled"))
                 return
             done = t("local.doneUnverified" if check == "unverified" else "local.done")
-            self.worker(lambda: installer.install(release, data), lambda _: (self.status.set(done), self.log_line(done)), stop=installer.stop)
+            about = self.package_about(release)
+
+            def install():
+                self.tell_view("begin", **about, way="staged" if about["installed"] else "direct")
+                installer.install(release, data)
+                self.tell_view("summary", installer.total, installer.counts)
+            self.worker(install, lambda _: (self.status.set(done), self.log_line(done)), stop=installer.stop)
 
         self.worker(run, examined)
 
@@ -1220,7 +1403,9 @@ class App:
                        and self.catalog.downloadable(release)), None)
         source = original.get("sourceBuild")
         rebuild = source and source["builder"] == DEVELOPMENT_BUILDER and tx["phase"] == "staging"
-        if repair or (tx["phase"] == "staging" and remote is None and not rebuild):
+        # The kept ZIP finishes the staging too when the catalogue is offline or no longer has the release.
+        kept_zip = self.catalog.kept(original) if tx["phase"] == "staging" and remote is None and not repair and not rebuild else None
+        if repair or (tx["phase"] == "staging" and remote is None and not rebuild and kept_zip is None):
             path = filedialog.askopenfilename(title=t("confirm.chooseOriginal"), filetypes=[("ZIP archive", "*.zip")])
             if not path:
                 return
@@ -1229,17 +1414,23 @@ class App:
             detail += "\n" + t("confirm.rebuild", commit=source["commit"])
         if self.confirm(detail):
             installer = self.installer()
+            installer.written = True  # an unfinished installation is on the card already
 
             def recover():
                 # Only asked for when a file is neither staged nor in place: the release again from
                 # its source, or the development build's kept ZIP; both are checked against the
                 # SHA-256 in the journal. Otherwise the pilot is asked for the file, as before.
+                kept = self.catalog.kept(original)
+                if kept is not None:
+                    return kept
                 if remote is not None:
                     self.events.put(("log", t("recovery.downloading", asset=original["asset"])))
-                    return self.catalog.download(remote)
+                    self.tell_view("enter", "download")
+                    return self.catalog.download(remote, installer.check_cancel)
                 return cached_development_zip(original)
 
             def run():
+                self.tell_view("begin", **self.package_about(original), way="resume", journal=tx["phase"])
                 if path:
                     data = read_zip(path)
                 elif rebuild:
@@ -1248,9 +1439,11 @@ class App:
                         _, data = download_and_build(self.catalog.policies, original["packageId"],
                             Branch(source["branch"], source["commit"]), source["language"], self.report)
                 elif tx["phase"] == "staging":
-                    data = self.catalog.download(remote)
+                    self.tell_view("enter", "download")
+                    data = kept_zip if kept_zip is not None else self.catalog.download(remote, installer.check_cancel)
                 else:
                     data = None
+                installer.journal = tx["phase"]
                 try:
                     installer.resume(data, recover=recover)
                 except SourceMissing:
@@ -1258,13 +1451,19 @@ class App:
                     if path:
                         raise
                     raise ValueError(t("error.originalUnavailable")) from None
+                self.tell_view("summary", installer.total, installer.counts)
                 drop_development_zip(original)
-            self.worker(run, stop=installer.stop)
+            self.worker(run, lambda _result: self.status.set(t("status.recovered")), stop=installer.stop)
 
     def cancel(self):
         if self.pending and self.confirm(t("confirm.cancelDesktop")):
-            installer = self.installer()
-            self.worker(installer.cancel, stop=installer.stop)
+            installer, about, phase = self.installer(), self.package_about(self.pending["release"]), self.pending["phase"]
+            installer.written = installer.discarding = True
+
+            def discard():
+                self.tell_view("begin", **about, way="discard", journal=phase)
+                installer.cancel()
+            self.worker(discard, lambda _result: self.status.set(t("status.prepCancelled")), stop=installer.stop)
 
     def open_development(self):
         if self.busy:
@@ -1273,11 +1472,34 @@ class App:
             self.development_dialog.window.focus_set()
         else:
             self.development_dialog = DevelopmentDialog(self)
+
     def close(self):
-        if self.busy:
+        """The window's close button and, on macOS, Cmd-Q. While an installation runs the pilot is asked;
+        it then stops after the current file, as with Cancel, and the window closes once it has."""
+        if self.closing or self.asking:
+            return
+        if self.busy and self.stop is None:
             messagebox.showinfo(t("app.title"), t("status.wait"))
-        else:
-            self.root.destroy()
+            return
+        if self.busy:
+            running = self.running
+            # A discard that has begun to remove files runs to its end.
+            discarding = running is not None and running.discarding
+            question = (("close.questionDiscard", "close.discarding") if discarding else
+                        ("close.question", "close.written" if running is not None and running.written else "close.untouched"))
+            self.asking = True
+            try:
+                if not messagebox.askyesno(t("app.title"), "\n\n".join(map(t, question)), icon="warning", default="no", parent=self.root):
+                    return
+            finally:
+                self.asking = False
+            if self.busy:  # it may have ended while the question was open
+                self.closing = True
+                if self.stop is not None:
+                    self.stop_action()
+                self.status.set(t("close.closingDiscard" if discarding else "close.closing"))
+                return
+        self.root.destroy()
 
 
 def single_instance():
@@ -1308,6 +1530,7 @@ def single_instance():
 def main():
     hosted = next((arg.split("=", 1)[1] for arg in sys.argv[1:] if arg.startswith("--catalog-url=")), os.environ.get("ROTORFLIGHT_CATALOG_URL"))
     catalogue = Catalogue(catalogue_path(), hosted)
+    catalogue.zips = ZipCache()
     i18n.load()
     root = tk.Tk()
     try:

@@ -4,12 +4,14 @@ import { canSwitchEthos, ethosUsbState, switchEthosToStorage, watchEthos } from 
 import { capabilities, environment } from "./capabilities.js";
 import { bestBuild, type DesktopRelease, pickRelease, rankBuilds, thisComputer } from "./desktop-download.js";
 import { edgetxAdvice, edgetxLevel, type EdgetxLevel, policies, policyFor } from "./policies.js";
-import { emptyHint, preferredRelease, preselected, versionLabel, visibleReleases } from "./selection.js";
+import { emptyHint, installReason, preferredRelease, preselected, versionLabel, visibleReleases } from "./selection.js";
 import { language, languages, loadLanguage, phase, t, translatePage } from "./i18n.js";
 import { type CardSession, type CatalogueSource, UpdaterService } from "./service.js";
 import { SourceMissing } from "./transaction.js";
 import { debug, note, setTraceSink, setVerbose } from "./trace.js";
-import { Cancelled, cancelledKey } from "./store.js";
+import { Cancelled, cancelledKey, SpaceError } from "./store.js";
+import { RunView } from "./run-view.js";
+import { mayBeCardFault } from "./card-fault.js";
 import { discoverVersionEntries, type VersionEntry, versionEntry } from "./branches.js";
 import { PageUpdate } from "./page-update.js";
 import { examineLocalZip, type LocalZip, LocalZipError } from "./local.js";
@@ -29,6 +31,15 @@ let session: CardSession | null = null;
 // click during start-up cannot swallow that first load.
 let busy = true;
 let catalogueFailed = false;
+// Remembered between visits, as the desktop app keeps them in its settings file: "Include test
+// versions", and per package the language the pilot chose by hand.
+const INCLUDE_TEST_KEY = "updater.includeTest", LANGUAGES_KEY = "updater.packageLanguages";
+const packageLanguages: Record<string, string> = (() => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(LANGUAGES_KEY) ?? "{}");
+    return Object.fromEntries(Object.entries(stored && typeof stored === "object" ? stored : {}).filter(([, value]) => typeof value === "string")) as Record<string, string>;
+  } catch { return {}; }
+})();
 const choices = new Map<PackageId, { release: Release; checked: boolean }>();
 // The radio system whose steps and packages are shown: the recognised card's, else the last one
 // chosen, else EdgeTX simply as the first in alphabetical order. The same rule as the desktop app.
@@ -159,7 +170,7 @@ function logActivity(message: string, head = false) {
   button("save-log").disabled = false;
 }
 
-function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+function errorText(error: unknown): string { return error instanceof SpaceError ? t("error.spaceFull", { needed: error.needed }) : error instanceof Error ? error.message : String(error); }
 function notice(message: string, error = false) {
   const box = el("notice"); box.hidden = !message; box.textContent = message;
   box.classList.toggle("error", error);
@@ -168,9 +179,22 @@ function result(message: string, error = false) {
   const box = el("result"); box.hidden = !message; box.textContent = message;
   box.classList.toggle("error", error);
   if (message) logActivity(message);
+  // The log is closed until something goes wrong; it then shows what led to it.
+  if (message && error) el<HTMLDetailsElement>("activity-log").open = true;
+  showActionBar();
+}
+/** The steps of the running installation, in the status bar; shown on until the next action. */
+const view = new RunView();
+const installedOn = (id: PackageId) => !!session?.card.packages.some((entry) => entry.id === id);
+/** One package of an action starts. A card that holds the package keeps it until the new one is complete. */
+function beginPackage(release: Release, index = 1, count = 1, source: "download" | null = null) {
+  const installed = installedOn(release.packageId);
+  view.begin({ name: policyFor(release.packageId).name, version: release.version === UNKNOWN_VERSION ? "" : release.version,
+    way: installed ? "staged" : "direct", installed, source, index, count });
 }
 function progress(event: Progress) {
-  if (!reported) { reported = true; showActionBar(); }
+  view.progress(event);
+  if (!reported) { reported = true; showActionBar(); guardClosing(); }
   if (lastPhase !== event.phase) {
     closePhase();
     logActivity(event.phase === "Unchanged files" ? t("status.unchanged", { count: event.done, total: event.total }) : phase(event.phase));
@@ -197,14 +221,20 @@ let installedNow = 0; // packages the running action has finished installing
 function showActionBar() {
   const bar = document.getElementById("action-bar");
   // Shown while an action on the card runs, or one that reports progress (a ZIP download); loading
-  // the catalogue or another language has nothing to show there. Its outcome stays in the status panel and the activity log.
+  // the catalogue or another language has nothing to show there.
   const shown = busy && (!!action || reported);
-  if (bar) { bar.hidden = !shown; bar.classList.toggle("busy", shown); }
+  // Afterwards it stays with what came out of the action, and the steps if there were any.
+  if (bar) { bar.hidden = !shown && !view.shown && el("result").hidden; bar.classList.toggle("busy", shown); }
   const cancel = document.getElementById("cancel-action") as HTMLButtonElement | null;
   if (cancel) { cancel.hidden = !busy || !action; cancel.disabled = !!action?.signal.aborted; }
   const keepOpen = document.getElementById("keep-open");
   if (keepOpen) keepOpen.hidden = !busy || !action;
 }
+
+function guardClosing() { if (action) window.addEventListener("beforeunload", askBeforeClosing); }
+/** While an installation runs the browser asks before the page is closed or reloaded. Its question has
+ * the browser's own words; what happens to the card stands beside the progress (action.keepOpen). */
+function askBeforeClosing(event: BeforeUnloadEvent) { event.preventDefault(); event.returnValue = ""; }
 
 // An action on the card keeps the screen on where the browser can (the Screen Wake Lock API):
 // on a phone or tablet a screen that turns off sends the page to the background, which stopped
@@ -294,17 +324,23 @@ function updateAvailability() {
   showActionBar();
   button("choose-card").disabled = busy || !service.supported;
   button("refresh-catalog").disabled = busy;
+  const clear = document.getElementById("clear-cache") as HTMLButtonElement | null; // not in an older cached page
+  if (clear) clear.disabled = busy;
   input("include-test").disabled = busy;
   select("ui-language").disabled = busy;
   button("switch-ethos").disabled = busy;
   // A card chosen during an action still opens its own tab (selectTab is not a click).
   for (const tab of [...tabButtons(), ...rowButtons("source-tabs")]) tab.disabled = busy;
-  button("install-selected").disabled = busy || catalogueSource === "bundled-metadata" || !!session?.pending ||
-    ![...choices].some(([id, choice]) => choice.checked && compatible(id) && onTab(id));
+  const ticked = [...choices].some(([id, choice]) => choice.checked && compatible(id) && onTab(id));
+  const reason = !service.supported ? "reason.unsupported" : installReason({ card: session?.card.system ?? null, tab: systemTab, pending: !!session?.pending,
+    offline: catalogueSource === "bundled-metadata", ticked, ready: ticked });
+  button("install-selected").disabled = busy || !!reason;
+  // Why it is grey, beside it; while an action runs its steps say so. Guarded for an older cached page.
+  const why = document.getElementById("install-reason");
+  if (why) { why.hidden = busy || !reason; why.textContent = reason ? t(reason, { system: session?.card.system ?? "" }) : ""; }
   const pending = session?.pending;
-  const remoteAvailable = catalogueSource !== "bundled-metadata" && !!pending && pending.release.channel !== "local" &&
-    catalogue?.releases.some((release) => release.sha256 === pending.release.sha256 && release.packageId === pending.release.packageId);
-  button("resume").disabled = busy || !pending || (pending.phase === "staging" && !remoteAvailable);
+  // Also while files are prepared and the catalogue has no such ZIP: a kept one may do; if not, Resume says what is missing.
+  button("resume").disabled = busy || !pending;
   button("cancel").disabled = busy || !pending;
   // Guarded: a page served from an older cached index.html has no such button.
   const reload = document.getElementById("page-reload") as HTMLButtonElement | null;
@@ -365,7 +401,7 @@ function renderPackages() {
       list.append(row); continue;
     }
     const previous = choices.get(id);
-    const preferred = preferredRelease(available, installed, previous?.release.file)!;
+    const preferred = preferredRelease(available, installed, previous?.release.file, packageLanguages[id])!;
     let choice = { release: preferred, checked: preselected(installed, previous?.checked) };
     choices.set(id, choice);
     checkbox.checked = choice.checked;
@@ -396,11 +432,21 @@ function renderPackages() {
     for (const [tag, entries] of groups) versions.append(option(tag, versionLabel(entries[0], { candidate: t("packages.candidate"), snapshot: t("packages.snapshot") })));
     if (includeTest) for (const entry of developmentOptions(id)) versions.append(entry);
     versions.value = preferred.tag;
-    versions.addEventListener("change", changeVersion); languages.addEventListener("change", changeLanguage);
+    // A version or language chosen by hand is meant to be installed: it ticks the package, where the
+    // pilot could tick it. Nothing else does; the pilot can take the tick away again.
+    const chosen = () => {
+      if (!compatible(id)) return;
+      choice.checked = checkbox.checked = true; updateAvailability();
+    };
+    versions.addEventListener("change", () => { changeVersion(); chosen(); }); languages.addEventListener("change", () => {
+      changeLanguage(); chosen();
+      packageLanguages[id] = languages.value;
+      try { localStorage.setItem(LANGUAGES_KEY, JSON.stringify(packageLanguages)); } catch { /* not remembered */ }
+    });
     changeVersion();
     download.addEventListener("click", () => void runAction(async () => {
       progress({ phase: t("status.downloading"), done: 0, total: 1 });
-      const { bytes, verifiedBy } = await service.download(choice.release, base);
+      const { bytes, verifiedBy } = await downloadZip(choice.release);
       const url = URL.createObjectURL(new Blob([arrayBuffer(bytes)], { type: "application/zip" }));
       const anchor = document.createElement("a"); anchor.href = url; anchor.download = choice.release.asset; anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
@@ -472,13 +518,24 @@ async function refreshCard() {
   showCard(); renderPackages();
 }
 
-/** `onCard`: an action on the card, which the pilot can cancel and which keeps the screen on. */
-async function runAction(work: (signal: AbortSignal) => Promise<void>, onCard = false) {
+/** Reads the card again after an action that did not finish: the phase of the installation left on it,
+ * null for none, undefined if it cannot be read. */
+async function cardAfter() {
+  if (!session) return undefined;
+  try { await refreshCard(); return session.pending?.phase ?? null; }
+  catch (reason) { notice(t("status.cardUnreadable", { error: errorText(reason) }), true); return undefined; }
+}
+
+/** `onCard`: an action on the card, which the pilot can cancel and which keeps the screen on.
+ * `keepOutcome`: what the last action left in the status bar stays there. */
+async function runAction(work: (signal: AbortSignal) => Promise<void>, onCard = false, keepOutcome = false) {
   if (busy) return;
   busy = true; action = onCard ? new AbortController() : null; installedNow = 0; reported = false;
+  if (!keepOutcome) view.clear();
   // Never what an earlier action left there: the status says that this one is under way.
   if (onCard) { el("progress-label").textContent = t("action.working"); el("progress-file").textContent = ""; el<HTMLProgressElement>("progress").hidden = true; }
-  updateAvailability(); result("");
+  updateAvailability();
+  if (!keepOutcome) result("");
   if (onCard) void keepAwake(true);
   try { await work(action?.signal ?? new AbortController().signal); closePhase(); }
   catch (error) {
@@ -491,21 +548,18 @@ async function runAction(work: (signal: AbortSignal) => Promise<void>, onCard = 
       result(t(cancelledKey(error.written, installedNow), { count: installedNow }));
       el<HTMLProgressElement>("progress").hidden = true;
       // Nothing written: what the page shows of the card still holds.
-      if (session && error.written) {
-        try { await refreshCard(); } catch (reason) { notice(t("status.cardUnreadable", { error: errorText(reason) }), true); }
-      }
+      view.ended("stopped", error.written ? await cardAfter() : null);
       el("progress-label").textContent = t("status.stopped");
     } else {
       closePhase();
-      result(errorText(error), true);
+      result(errorText(error) + (onCard && mayBeCardFault(error) ? "\n\n" + t("error.cardCheck") : ""), true);
       el<HTMLProgressElement>("progress").hidden = true;
-      if (session) {
-        try { await refreshCard(); } catch (reason) { notice(t("status.cardUnreadable", { error: errorText(reason) }), true); }
-      }
+      view.ended("failed", await cardAfter());
       el("progress-label").textContent = t("status.stopped");
     }
   } finally {
     busy = false; action = null; updateAvailability();
+    window.removeEventListener("beforeunload", askBeforeClosing);
     if (onCard) void keepAwake(false);
     if (developmentRender) { developmentRender = false; renderPackages(); }
   }
@@ -537,25 +591,39 @@ async function loadCatalogue() {
   renderPackages();
 }
 
+/** Every download of the page: a lost connection and a kept ZIP are named in the log. Cancel ends it
+ * before the next try. */
+function downloadZip(release: Release, signal?: AbortSignal, written = false) {
+  const asset = release.asset;
+  const stopped = () => { if (signal?.aborted) throw new Cancelled(t("status.downloadingAsset", { asset }), written); };
+  return service.download(release, base, {
+    kept: () => logActivity(t("status.fromCache", { asset })),
+    retrying: (error, attempt, tries) => { logActivity(t("status.downloadRetry", { asset, error: errorText(error), attempt, tries })); stopped(); },
+    resuming: stopped
+  });
+}
+
 async function installSelected(signal: AbortSignal) {
   const selected = [...choices].filter(([id, choice]) => compatible(id) && onTab(id) && choice.checked).map(([, choice]) => choice.release);
   if (!selected.length) throw new Error(t("error.selectPackage"));
   if (!window.confirm(withEdgetxWarning(t("confirm.installSelected", { list: selected.map((release) => policyFor(release.packageId).name + " " + release.version).join(", "), card: session!.label }),
     selected.map((release) => release.packageId)))) return;
   const verified: string[] = [];
-  for (const release of selected) {
+  for (const [i, release] of selected.entries()) {
+    beginPackage(release, i + 1, selected.length, "download"); view.enter("download");
     if (signal.aborted) throw new Cancelled(t("status.downloadingAsset", { asset: release.asset }), false);
     progress({ phase: t("status.downloadingAsset", { asset: release.asset }), done: 0, total: 1 });
-    const { bytes, verifiedBy } = await service.download(release, base);
+    const { bytes, verifiedBy } = await downloadZip(release, signal);
     // A download is not interrupted; Cancel takes effect once it is done, before the card is touched.
     if (signal.aborted) throw new Cancelled(t("status.downloadingAsset", { asset: release.asset }), false);
+    view.enter("compare");
     verified.push(release.asset + " (" + t(verifiedBy === "github" ? catalogueSource === "github" ? "verify.shortGithub" : "verify.shortBoth" : "verify.shortCatalogue") + ")");
     await service.install(release, bytes, progress, signal);
     installedNow++;
     const choice = choices.get(release.packageId); if (choice) choice.checked = false;
     await refreshCard();
   }
-  finishProgress(t("status.complete"));
+  finishProgress(t("status.complete")); view.done();
   result(t("status.installed", { count: selected.length, list: verified.join(", ") }));
 }
 
@@ -602,38 +670,44 @@ async function installLocal(signal: AbortSignal) {
     result(t("local.cancelled"));
     return;
   }
+  beginPackage(release);
   await service.install(release, bytes, progress, signal);
-  await refreshCard(); finishProgress(t("status.complete")); result(t(check === "unverified" ? "local.doneUnverified" : "local.done"));
+  await refreshCard(); finishProgress(t("status.complete")); view.done(); result(t(check === "unverified" ? "local.doneUnverified" : "local.done"));
 }
 
 async function resume(signal: AbortSignal, file?: File) {
   const tx = session?.pending;
   if (!tx) throw new Error(t("error.noInterrupted"));
   let bytes: Uint8Array | undefined;
+  // The ZIP the journal names: the one kept from its download, also when the catalogue is offline or
+  // no longer has it; else the release again. Both are checked by the SHA-256 in the journal.
+  const original = catalogue?.releases.find((release) => release.packageId === tx.release.packageId && release.sha256 === tx.release.sha256);
+  const again = async () => {
+    const kept = await service.keptZip(tx.release);
+    if (kept) { logActivity(t("status.fromCache", { asset: tx.release.asset })); return kept; }
+    if (!original || catalogueSource === "bundled-metadata") return null;
+    logActivity(t("recovery.downloading", { asset: original.asset }));
+    view.enter("download");
+    return (await downloadZip(original, signal, true)).bytes;
+  };
+  view.begin({ name: policyFor(tx.release.packageId).name, version: tx.release.version === UNKNOWN_VERSION ? "" : tx.release.version,
+    way: "resume", installed: installedOn(tx.release.packageId), journal: tx.phase });
+  guardClosing(); // before the first report: the ZIP may have to be downloaded first
   if (file) {
     if (file.size !== tx.release.size) throw new Error(t("error.exactOriginal"));
     bytes = new Uint8Array(await file.arrayBuffer());
   } else if (tx.phase === "staging") {
-    const original = catalogue?.releases.find((release) => release.packageId === tx.release.packageId && release.sha256 === tx.release.sha256);
-    if (!original) throw new Error(t("error.originalUnavailable"));
-    const downloaded = await service.download(original, base); bytes = downloaded.bytes;
+    bytes = await again() ?? undefined;
+    if (!bytes) throw new Error(t("error.originalUnavailable"));
   }
-  // A file neither staged nor in place: the release ZIP is downloaded again and checked by its
-  // digest, as the desktop app does. Only a ZIP this catalogue does not have is asked for.
-  const recover = async () => {
-    const original = catalogue?.releases.find((release) => release.packageId === tx.release.packageId && release.sha256 === tx.release.sha256);
-    if (!original || catalogueSource === "bundled-metadata") return null;
-    logActivity(t("recovery.downloading", { asset: original.asset }));
-    return (await service.download(original, base)).bytes;
-  };
   if (signal.aborted) throw new Cancelled(t("status.downloading"), true);
-  try { await service.resume(bytes, progress, recover, signal); }
+  try { await service.resume(bytes, progress, again, signal); }
   catch (error) {
     // Neither on the card nor to be had again: only the pilot's own copy of the ZIP helps.
     if (error instanceof SourceMissing && !file) throw new Error(t("error.originalUnavailable"));
     throw error;
   }
-  await refreshCard(); finishProgress(t("status.recovered")); result(t("status.recoveredText"));
+  await refreshCard(); finishProgress(t("status.recovered")); view.done(); result(t("status.recoveredText"));
 }
 
 // What was found belongs to that file and checksum; a change to either clears it.
@@ -654,7 +728,12 @@ button("choose-card").addEventListener("click", () => void runAction(async (sign
   }
 }, true));
 button("refresh-catalog").addEventListener("click", () => void runAction(loadCatalogue));
-input("include-test").addEventListener("change", () => { if (input("include-test").checked) discoverDevelopment(); renderPackages(); });
+document.getElementById("clear-cache")?.addEventListener("click", () => void runAction(async () => { await service.clearZips(); result(t("status.cacheCleared")); }));
+input("include-test").addEventListener("change", () => {
+  try { localStorage.setItem(INCLUDE_TEST_KEY, input("include-test").checked ? "1" : "0"); } catch { /* not remembered */ }
+  if (input("include-test").checked) discoverDevelopment();
+  renderPackages();
+});
 button("install-selected").addEventListener("click", () => void runAction(installSelected, true));
 el<HTMLFormElement>("local-form").addEventListener("submit", (event) => { event.preventDefault(); void runAction(installLocal, true); });
 button("resume").addEventListener("click", () => void runAction((signal) => resume(signal), true));
@@ -664,13 +743,16 @@ input("repair-file").addEventListener("change", () => {
 });
 button("cancel").addEventListener("click", () => void runAction(async (signal) => {
   if (!window.confirm(t("confirm.discard"))) return;
-  await service.cancel(progress, signal); await refreshCard(); finishProgress(t("status.prepCancelled")); result(t("status.prepCancelled"));
+  const tx = session?.pending;
+  if (tx) view.begin({ name: policyFor(tx.release.packageId).name, version: tx.release.version === UNKNOWN_VERSION ? "" : tx.release.version,
+    way: "discard", installed: installedOn(tx.release.packageId), journal: tx.phase });
+  await service.cancel(progress, signal); await refreshCard(); finishProgress(t("status.prepCancelled")); view.done(); result(t("status.prepCancelled"));
 }, true));
 // Cancel stops the running action after the current file or step (an older cached page has no button).
 document.getElementById("cancel-action")?.addEventListener("click", () => {
   if (!action || action.signal.aborted) return;
   note(t("action.cancelling"));
-  el("progress-label").textContent = t("action.cancelling");
+  el("progress-label").textContent = t("action.cancelling"); view.cancelling();
   action.abort(); showActionBar();
 });
 // Numbered steps where the page can switch an Ethos radio: 1. storage mode, 2. the drive.
@@ -763,6 +845,8 @@ button("switch-ethos").addEventListener("click", () => void runAction(async () =
     button("choose-card").focus();
   }
 }));
+// Opened at its last line, by the pilot or by an error.
+el("activity-log").addEventListener("toggle", () => { const log = el("activity-text"); log.scrollTop = log.scrollHeight; });
 button("save-log").addEventListener("click", () => {
   const url = URL.createObjectURL(new Blob([activityHead.concat(activityLines).join("\n") + "\n"], { type: "text/plain" }));
   const anchor = document.createElement("a"); anchor.href = url; anchor.download = "rotorflight-updater-log.txt"; anchor.click();
@@ -777,11 +861,11 @@ languageSelect.value = language();
 languageSelect.addEventListener("change", () => void runAction(async () => {
   const ready = el("progress-label").textContent === t("status.ready");
   await loadLanguage(base, languageSelect.value);
-  translatePage(); showTabs(); showCard(); renderPackages(); showCatalogueState(); showCapabilities(); showSteps(); void showDesktop();
+  translatePage(); showTabs(); showCard(); renderPackages(); showCatalogueState(); showCapabilities(); showSteps(); view.redraw(); void showDesktop();
   showEthosState(ethosState);
   void ethosUsbState().then(showEthosState).catch(() => {});
   if (ready) el("progress-label").textContent = t("status.ready");
-}).then(() => { languageSelect.value = language(); }));
+}, false, true).then(() => { languageSelect.value = language(); }));
 translatePage();
 showTabs();
 showCapabilities();
@@ -789,6 +873,8 @@ showSteps();
 void ethosUsbState().then(showEthosState).catch(() => {});
 watchEthos(showEthosState);
 el("progress-label").textContent = t("status.ready");
+try { input("include-test").checked = localStorage.getItem(INCLUDE_TEST_KEY) === "1"; } catch { input("include-test").checked = false; }
+if (input("include-test").checked) discoverDevelopment();
 showCard(); renderPackages();
 busy = false;
 // Diagnostics come after the page is usable: nothing here may leave the buttons disabled.

@@ -12,6 +12,7 @@ const channel = process.argv[2] ?? "chrome";
 const quick = process.argv.includes("--quick");
 const catalog = JSON.parse(await readFile(new URL("../dist/catalog.json", import.meta.url), "utf8"));
 const de = JSON.parse(await readFile(new URL("../i18n/de.json", import.meta.url), "utf8"));
+const EN = JSON.parse(await readFile(new URL("../i18n/en.json", import.meta.url), "utf8"));
 const server = await serveSite(0);
 const url = "http://127.0.0.1:" + server.address().port + "/";
 const browser = await chromium.launch({ channel });
@@ -218,6 +219,9 @@ try {
   await tab(fallback.page, "EdgeTX").click();
   check((await scriptsRow.locator(".development-note a").getAttribute("href")).length > 0 &&
     (await scriptsRow.locator(".development-note").textContent()).includes("desktop app"), "the row points to the desktop app");
+  await fallback.page.reload();
+  await fallback.page.waitForFunction(() => document.querySelector('[data-package="lua-scripts"] option[data-development]')?.textContent.startsWith("master ("));
+  check(await fallback.page.locator("#include-test").isChecked(), "Include test versions is remembered, and master and the branches are looked up again");
   await fallback.page.locator("#include-test").uncheck();
   check(await fallback.page.locator("option[data-development]").count() === 0 && await fallback.page.locator(".development-note").count() === 0,
     "without the box no development entry is listed");
@@ -233,6 +237,11 @@ try {
   await fallback.page.locator("#ui-language").selectOption("en");
   await fallback.page.waitForFunction(() => document.querySelector("h1").textContent === "Update your radio" &&
     !document.querySelector("#catalog-state").textContent.includes("..."));
+  check(await fallback.page.locator("#install-reason").textContent() === EN["reason.unsupported"], "a browser that cannot write to the card says so beside the button");
+  // The activity log is closed until the pilot opens it or an error does.
+  check(!(await fallback.page.locator("#activity-log").evaluate((box) => box.open)) && await fallback.page.locator("#activity-text").isHidden(),
+    "the activity log starts closed");
+  await fallback.page.locator("#activity-log summary").click();
   const log = fallback.page.waitForEvent("download");
   await fallback.page.locator("#save-log").click();
   check((await readFile(await (await log).path(), "utf8")).match(/Hosted catalogue|Gehosteter Katalog/) !== null, "activity log can be saved");
@@ -243,6 +252,21 @@ try {
   await scriptsRow.getByRole("button", { name: "Download verified ZIP" }).click();
   const download = await downloaded;
   check(await sha256(await readFile(await download.path())) === byId("lua-scripts").sha256, "unsupported-browser download matches official digest");
+  // Kept by the browser: the second time no package is requested, until the cache is cleared.
+  const zipRequests = [];
+  fallback.page.on("request", (request) => { if (request.url().includes("/packages/")) zipRequests.push(request.url()); });
+  const downloadAgain = async () => {
+    const saved = fallback.page.waitForEvent("download");
+    await scriptsRow.getByRole("button", { name: "Download verified ZIP" }).click();
+    const digest = await sha256(await readFile(await (await saved).path()));
+    await fallback.page.waitForFunction(() => !document.querySelector("#clear-cache").disabled);
+    return digest;
+  };
+  check(await downloadAgain() === byId("lua-scripts").sha256 && zipRequests.length === 0 &&
+    (await fallback.page.locator("#activity-text").textContent()).includes("its SHA-256 still matches"), "a ZIP downloaded before is taken from the browser's cache, checked again");
+  await fallback.page.locator("#clear-cache").click();
+  await fallback.page.waitForFunction((text) => document.querySelector("#result").textContent === text, EN["status.cacheCleared"]);
+  check(await downloadAgain() === byId("lua-scripts").sha256 && zipRequests.length === 1, "Clear cache removes it, and the next download asks the server again");
   await fallback.context.close();
 
   // One online visit is enough to open offline: a fresh profile, no reload before going offline.
@@ -275,7 +299,11 @@ try {
     const luaRelease = byId("lua-scripts");
     const quietRelease = catalog.releases.find((release) => release.packageId === "lua-scripts" && release.channel === "release" && release.tag !== luaRelease.tag);
     const markup = '<img src=x onerror="window.notesRan=1"><script>window.notesRan=2</script>\n## Changes\n- [a link](https://example.org/)';
-    const trimmed = { ...catalog, releases: catalog.releases.filter((release) => release.packageId !== "ethos-suite"),
+    // And the suite's newest release in two languages, whatever languages the build's catalogue holds.
+    const suiteRelease = catalog.releases.find((release) => release.packageId === "edgetx-suite" && release.language === "en" && release.tag === byId("edgetx-suite").tag);
+    const german = (text) => text.replace(/en\.zip$/, "de.zip");
+    const trimmed = { ...catalog, releases: [...catalog.releases.filter((release) => release.packageId !== "ethos-suite" && !(release.packageId === "edgetx-suite" && release.language !== "en")),
+        { ...suiteRelease, language: "de", asset: german(suiteRelease.asset), file: german(suiteRelease.file) }],
       notes: [ { packageId: "lua-scripts", tag: luaRelease.tag, body: markup }, { packageId: "lua-scripts", tag: quietRelease.tag, body: "" } ] };
     await writeFile(path.join(copy, "catalog.json"), JSON.stringify(trimmed));
     const site = await serveSite(0, copy);
@@ -306,6 +334,16 @@ try {
       await page.locator('[data-package="lua-scripts"] select[data-field=version]').selectOption(quietRelease.tag);
       check((await page.locator('[data-package="lua-scripts"] .notes-text').textContent()) === "This release has no release notes.",
         "another version shows its own notes; a release without notes says so");
+      // The language chosen by hand is remembered for its package.
+      await page.locator("#include-test").setChecked(suiteRelease.channel !== "release");
+      const suiteLanguage = page.locator('[data-package="edgetx-suite"] select[data-field=language]');
+      check(await suiteLanguage.inputValue() === "en" && await page.evaluate(() => localStorage.getItem("updater.packageLanguages")) === null,
+        "without a choice a package starts in English, and nothing is stored");
+      await suiteLanguage.selectOption("de");
+      await page.reload();
+      await suiteLanguage.waitFor();
+      check(await suiteLanguage.inputValue() === "de" && await page.evaluate(() => localStorage.getItem("updater.packageLanguages")) === '{"edgetx-suite":"de"}',
+        "the language chosen by hand is remembered for its package");
       await page.locator("#tab-ethos").click();
       await page.locator("#include-test").check();
       const ethosRow = page.locator('[data-package="ethos-suite"]');
@@ -325,6 +363,7 @@ try {
   } finally { await rm(copy, { recursive: true, force: true }); }
 
   const edge = await newContext();
+  await edge.page.locator("#activity-log summary").click();
   await seed(edge.page, {
     "RADIO/radio.yml": "board: tx16smk3\nsemver: 2.12.6\n",
     "MODELS/model.yml": "pilot's model",
@@ -378,13 +417,36 @@ try {
   await tab(edge.page, "EdgeTX").click();
   check(await edge.page.locator('[data-package="lua-scripts"] input[type=checkbox]').isChecked() &&
     await edge.page.locator("#install-selected").isEnabled(), "back on the EdgeTX tab the tick is still there");
+  // While nothing can be installed the reason stands beside the button; a version chosen by hand ticks
+  // its package, a redraw does not.
+  const reason = () => edge.page.locator("#install-reason").evaluate((line) => line.hidden ? "" : line.textContent);
+  const suiteBox = edge.page.locator('[data-package="edgetx-suite"] input[type=checkbox]'), suiteTicked = await suiteBox.isChecked();
+  check(await reason() === "", "no reason is shown while the packages can be installed");
+  if (suiteTicked) await suiteBox.uncheck();
+  await scriptsBox.uncheck();
+  check(await reason() === EN["reason.nothingTicked"] && await edge.page.locator("#install-selected").isDisabled(), "without a tick the page says to tick a package");
+  await tab(edge.page, "Ethos").click();
+  check(await reason() === EN["reason.otherCard"].replaceAll("{system}", "EdgeTX"), "on the other tab the page says which tab the card belongs to");
+  await tab(edge.page, "EdgeTX").click();
+  check(!await scriptsBox.isChecked(), "a redraw ticks nothing");
+  const scriptsVersion = edge.page.locator('[data-package="lua-scripts"] select[data-field=version]'), kept = await scriptsVersion.inputValue();
+  const others = await scriptsVersion.locator("option:not([disabled])").evaluateAll((options) => options.map((option) => option.value));
+  await scriptsVersion.selectOption(others.find((value) => value !== kept));
+  check(await scriptsBox.isChecked() && await reason() === "" && await edge.page.locator("#install-selected").isEnabled(), "a version chosen by hand ticks its package");
+  await scriptsBox.uncheck();
+  await tab(edge.page, "Ethos").click(); await tab(edge.page, "EdgeTX").click();
+  check(!await scriptsBox.isChecked(), "a tick taken away stays away until the next choice by hand");
+  await scriptsVersion.selectOption(kept);
+  check(await scriptsBox.isChecked(), "the next choice by hand ticks it again");
+  if (suiteTicked) await suiteBox.check();
   // The status of an action sits right below the tab rows and stays at the top of the window while
   // it runs, with Cancel beside it and the notice to keep the page open.
   await edge.page.evaluate(() => window.scrollTo(0, 0));
   check(await edge.page.locator("#action-bar").isHidden(), "the status bar is not shown while nothing runs");
   // Every text the status line shows during the installation, to see it never reads Ready while busy.
   await edge.page.evaluate(() => {
-    window.statusTexts = [];
+    window.statusTexts = []; window.stepTexts = [];
+    new MutationObserver(() => window.stepTexts.push(document.querySelector("#run-steps [aria-current]")?.dataset.step ?? "")).observe(document.querySelector("#run-steps"), { childList: true });
     new MutationObserver(() => { if (document.querySelector("#action-bar").classList.contains("busy")) window.statusTexts.push(document.querySelector("#progress-label").textContent); })
       .observe(document.querySelector("#progress-label"), { childList: true, characterData: true, subtree: true });
   });
@@ -403,14 +465,27 @@ try {
   check(!["", "Ready.", "Installation complete."].includes(sticky.label), "the first status of an action is its own, not what was left there");
   check(sticky.under, "while an action runs its status and progress are right below the tab rows, above the panels");
   check(Math.abs(sticky.top) < 2, "while the action runs the status stays at the top of the window when the page is scrolled");
-  check(sticky.cancel && sticky.keep && sticky.keepText === "Keep this page open and the screen on until it finishes.", "Cancel and the keep-open notice are shown while it runs");
+  check(sticky.cancel && sticky.keep && sticky.keepText === EN["action.keepOpen"], "Cancel and the keep-open notice are shown while it runs");
   check(await tab(edge.page, "Ethos").isDisabled() && await tab(edge.page, "EdgeTX").isDisabled() &&
     await edge.page.locator("#tab-download").isDisabled() && await edge.page.locator("#tab-local").isDisabled(), "the tabs and the source tabs are disabled while an action runs");
   const installed = await waitOperation(edge.page);
   const texts = await edge.page.evaluate(() => window.statusTexts);
   check(texts.includes("Checking the card…") && !texts.includes("Ready."), "the status says the card is being checked and never reads Ready while the action runs");
-  check(await edge.page.locator("#action-bar").isHidden() && await edge.page.locator("#cancel-action").isHidden() && await edge.page.locator("#keep-open").isHidden(),
-    "the status bar with Cancel and the notice goes once the action is over; the result stays in the status panel");
+  check(await edge.page.locator("#action-bar").isVisible() && !await edge.page.locator("#action-bar").evaluate((bar) => bar.classList.contains("busy")) &&
+    await edge.page.locator("#cancel-action").isHidden() && await edge.page.locator("#keep-open").isHidden(),
+    "Cancel and the notice go once the action is over; the steps and the result stay in the status bar");
+  const ended = await edge.page.evaluate(() => ({ steps: [...document.querySelectorAll("#run-steps .step")].map((row) => row.className + " " + row.dataset.step),
+    title: document.querySelector("#run-title").textContent, time: document.querySelector("#run-time").textContent, outcome: document.querySelector("#run-outcome").textContent }));
+  check(ended.steps.length >= 6 && ended.steps.every((row) => row.startsWith("step done ")) && ended.steps[0].endsWith(" download"), "every step is ticked at the end");
+  check(/ files new, .* replaced, .* unchanged, .* removed\./.test(ended.outcome) && /^Took \d+:\d\d$/.test(ended.time) && /package \d of \d|\d/.test(ended.title),
+    "at the end the summary names the files and the time: " + ended.outcome);
+  await edge.page.locator("#ui-language").selectOption("de");
+  await edge.page.waitForFunction(() => / ersetzt, /.test(document.querySelector("#run-outcome").textContent) && !document.querySelector("#ui-language").disabled);
+  check(await edge.page.locator("#action-bar").isVisible() && await edge.page.locator("#result").isVisible(), "the outcome is still there in another language");
+  await edge.page.locator("#ui-language").selectOption("en");
+  await edge.page.waitForFunction(() => / files new/.test(document.querySelector("#run-outcome").textContent) && !document.querySelector("#ui-language").disabled);
+  const seen = await edge.page.evaluate(() => window.stepTexts);
+  check(seen.some((text) => text.includes("prepare") || text.includes("place")) && seen.length > 3, "the steps moved on while the installation ran");
   const locks = await edge.page.evaluate(() => window.wakeLocks);
   check(locks.held >= 1 && locks.released === locks.held, "the screen is kept on while the action runs (Screen Wake Lock) and let go after");
   const installLog = await edge.page.locator("#activity-text").textContent();
@@ -460,8 +535,13 @@ try {
   let cancelled = await cancelAt("Comparing with the card");
   check(cancelled.message === "Cancelled. Nothing was written to the card." && cancelled.log.includes("Cancelled by the user: Comparing with the card") &&
     await edge.page.locator("#recovery").isHidden() && await read(edge.page, "RFUPDATE/transaction.json") === null, "Cancel before staging stops with nothing written, and the log says where");
-  let lockedAgain = false;
+  let lockedAgain = false, asked = "";
+  check(!(await edge.page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))), "the page closes without a question once nothing runs");
   cancelled = await cancelAt("Staging package", async () => {
+    // A reload while the card is written: the browser asks, and a "stay" leaves the installation running.
+    edge.page.answerDialog = (dialog) => { asked = dialog.type(); return dialog.dismiss(); };
+    await edge.page.reload({ timeout: 2_000 }).catch(() => {});
+    edge.page.answerDialog = undefined;
     // The page goes to the background and comes back, as on a tablet whose app is left for a moment.
     lockedAgain = await edge.page.evaluate(() => {
       const before = window.wakeLocks.held;
@@ -471,6 +551,7 @@ try {
       return new Promise((resolve) => setTimeout(() => resolve(window.wakeLocks.held === before + 1), 50));
     });
   });
+  check(asked === "beforeunload", "the browser asks before the page is reloaded while an installation runs");
   check(lockedAgain && cancelled.log.includes("The page was hidden while the action ran.") && cancelled.log.includes("The page is in view again."),
     "a page hidden while an action runs is logged, and the screen lock is taken again on return");
   check(cancelled.message.startsWith("Cancelled after the current file.") && cancelled.log.includes("Cancelled by the user: Staging package") &&
@@ -478,6 +559,27 @@ try {
   await edge.page.locator("#repair-file").setInputFiles({ name: "cancel.zip", mimeType: "application/zip",
     buffer: Buffer.from(cancelZip) });
   check((await waitOperation(edge.page)).includes("Recovery") && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.0.7"), "the cancelled installation is finished by Resume with the ZIP");
+
+  // Prepared files of a release that is in no catalogue any more: Resume finds the kept ZIP by itself.
+  const keptZip = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.0.8"', "SCRIPTS/RF2/MSP/test.lua": "kept code" }), keptRelease = localRelease("lua-scripts", keptZip, "1.0.8");
+  await edge.page.evaluate(async ({ release, data }) => {
+    const { BrowserCardStore } = await import("/app/browser-store.js");
+    const { installPackage } = await import("/app/transaction.js");
+    const controller = new AbortController();
+    await installPackage(new BrowserCardStore(await navigator.storage.getDirectory()), release, new Uint8Array(data),
+      (event) => { if (event.phase === "Staging package") controller.abort(); }, { signal: controller.signal }).catch(() => {});
+  }, { release: keptRelease, data: Array.from(keptZip) });
+  await cardSelected(edge.page, "EdgeTX");
+  check(await edge.page.locator("#resume").isEnabled(), "Resume can be pressed while files are prepared, whatever the catalogue holds");
+  await edge.page.locator("#resume").click();
+  await assert.rejects(waitOperation(edge.page), /Original ZIP unavailable in the catalogue\. Choose the original file\./);
+  await edge.page.evaluate(async ({ release, data }) => {
+    const { ZipCache } = await import("/app/zip-cache.js");
+    await new ZipCache().put(release, new Uint8Array(data));
+  }, { release: keptRelease, data: Array.from(keptZip) });
+  await edge.page.locator("#resume").click();
+  check((await waitOperation(edge.page)).includes("Recovery") && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.0.8"),
+    "Resume finishes the prepared installation from the kept ZIP");
 
   // The browser grants the screen lock only after the action is over (the question was declined).
   const lockCount = await edge.page.evaluate(() => { window.wakeDelay = 300; return { ...window.wakeLocks }; });
@@ -579,11 +681,13 @@ try {
       error: await edge.page.locator("#result").evaluate((box) => box.classList.contains("error")) };
   };
   // On a 1366x768 laptop screen both install buttons are in view from the top of the page, with
-  // the releases listed (test versions off, the default).
+  // the releases listed (test versions off, the default), as on a page just opened: without the outcome
+  // of an installation above them.
   const size = edge.page.viewportSize();
   const testShown = await edge.page.locator("#include-test").isChecked();
   await edge.page.locator("#include-test").setChecked(false);
   await edge.page.setViewportSize({ width: 1366, height: 768 });
+  await edge.page.evaluate(() => { document.querySelector("#action-bar").hidden = true; });
   await edge.page.evaluate(() => window.scrollTo(0, 0));
   const inView = (id) => edge.page.locator("#" + id).evaluate((item) => { const box = item.getBoundingClientRect(); return box.bottom > box.top && box.bottom <= window.innerHeight; });
   const downloadInView = await inView("install-selected");
@@ -709,6 +813,7 @@ try {
   await edge.context.close();
 
   const ethos = await newContext();
+  await ethos.page.locator("#activity-log summary").click();
   await seed(ethos.page, { "sdcard.cpuid": "marker", "scripts/rfsuite/main.lua": "local version = {major=0, minor=1, revision=0}", "scripts/other/main.lua": "other app", "models/model.bin": "pilot model" });
   await tab(ethos.page, "Ethos").click();
   await ethos.page.locator("#switch-ethos").click();

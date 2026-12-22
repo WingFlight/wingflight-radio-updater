@@ -488,6 +488,234 @@
    ],
    "preferred": "y2",
    "hint": ""
+  },
+  {
+   "name": "the language chosen before is offered",
+   "releases": [
+    {
+     "file": "a",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "en",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "b",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "de",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "c",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "en",
+     "published": "2025-06-01"
+    },
+    {
+     "file": "d",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "fr",
+     "published": "2025-06-01"
+    }
+   ],
+   "includeTest": false,
+   "installed": null,
+   "remembered": "de",
+   "visible": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "preferred": "b",
+   "hint": ""
+  },
+  {
+   "name": "the card's language wins over the one chosen before",
+   "releases": [
+    {
+     "file": "a",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "en",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "b",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "de",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "c",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "en",
+     "published": "2025-06-01"
+    },
+    {
+     "file": "d",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "fr",
+     "published": "2025-06-01"
+    }
+   ],
+   "includeTest": false,
+   "installed": {
+    "version": "2.0.0",
+    "language": "en"
+   },
+   "remembered": "de",
+   "visible": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "preferred": "a",
+   "hint": ""
+  },
+  {
+   "name": "a card that names no language leaves the one chosen before",
+   "releases": [
+    {
+     "file": "a",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "en",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "b",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "de",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "c",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "en",
+     "published": "2025-06-01"
+    },
+    {
+     "file": "d",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "fr",
+     "published": "2025-06-01"
+    }
+   ],
+   "includeTest": false,
+   "installed": {
+    "version": "2.0.0",
+    "language": null
+   },
+   "remembered": "de",
+   "visible": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "preferred": "b",
+   "hint": ""
+  },
+  {
+   "name": "the newest version is not passed over for the language chosen before",
+   "releases": [
+    {
+     "file": "a",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "en",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "b",
+     "channel": "release",
+     "version": "2.2.0",
+     "tag": "v2.2.0",
+     "language": "de",
+     "published": "2026-01-01"
+    },
+    {
+     "file": "c",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "en",
+     "published": "2025-06-01"
+    },
+    {
+     "file": "d",
+     "channel": "release",
+     "version": "2.1.0",
+     "tag": "v2.1.0",
+     "language": "fr",
+     "published": "2025-06-01"
+    }
+   ],
+   "includeTest": false,
+   "installed": null,
+   "remembered": "fr",
+   "visible": [
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "preferred": "a",
+   "hint": ""
+  },
+  {
+   "name": "the newest version counts for the language chosen before, also when it is not in English",
+   "releases": [
+    {
+     "file": "a",
+     "channel": "release",
+     "version": "3.0.0",
+     "tag": "v3.0.0",
+     "language": "fr",
+     "published": "2026-02-01"
+    },
+    {
+     "file": "b",
+     "channel": "release",
+     "version": "2.0.0",
+     "tag": "v2.0.0",
+     "language": "en",
+     "published": "2026-01-01"
+    }
+   ],
+   "includeTest": false,
+   "installed": null,
+   "remembered": "fr",
+   "visible": [
+    "a",
+    "b"
+   ],
+   "preferred": "a",
+   "hint": ""
   }
  ],
  "labels": [
@@ -505,6 +733,98 @@
    "channel": "snapshot",
    "version": "0.3.0",
    "label": "0.3.0 (snapshot)"
+  }
+ ],
+ "reasons": [
+  {
+   "card": null,
+   "tab": "EdgeTX",
+   "pending": false,
+   "offline": false,
+   "ticked": false,
+   "ready": false,
+   "reason": "reason.noCard"
+  },
+  {
+   "card": null,
+   "tab": "EdgeTX",
+   "pending": false,
+   "offline": true,
+   "ticked": true,
+   "ready": true,
+   "reason": "reason.noCard"
+  },
+  {
+   "card": "EdgeTX",
+   "tab": "EdgeTX",
+   "pending": true,
+   "offline": false,
+   "ticked": true,
+   "ready": true,
+   "reason": "reason.pending"
+  },
+  {
+   "card": "EdgeTX",
+   "tab": "Ethos",
+   "pending": true,
+   "offline": false,
+   "ticked": false,
+   "ready": false,
+   "reason": "reason.pending"
+  },
+  {
+   "card": "unknown",
+   "tab": "EdgeTX",
+   "pending": false,
+   "offline": false,
+   "ticked": false,
+   "ready": false,
+   "reason": "reason.unknownCard"
+  },
+  {
+   "card": "Ethos",
+   "tab": "EdgeTX",
+   "pending": false,
+   "offline": false,
+   "ticked": false,
+   "ready": false,
+   "reason": "reason.otherCard"
+  },
+  {
+   "card": "EdgeTX",
+   "tab": "EdgeTX",
+   "pending": false,
+   "offline": true,
+   "ticked": true,
+   "ready": true,
+   "reason": "reason.offline"
+  },
+  {
+   "card": "EdgeTX",
+   "tab": "EdgeTX",
+   "pending": false,
+   "offline": false,
+   "ticked": false,
+   "ready": false,
+   "reason": "reason.nothingTicked"
+  },
+  {
+   "card": "Ethos",
+   "tab": "Ethos",
+   "pending": false,
+   "offline": false,
+   "ticked": true,
+   "ready": false,
+   "reason": "reason.notReady"
+  },
+  {
+   "card": "Ethos",
+   "tab": "Ethos",
+   "pending": false,
+   "offline": false,
+   "ticked": true,
+   "ready": true,
+   "reason": ""
   }
  ]
 }
