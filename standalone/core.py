@@ -188,20 +188,100 @@ def version_label(release, words=None):
     return release["version"] + (f" ({words[channel]})" if channel in ("candidate", "snapshot") else "")
 
 
-def preferred_release(visible, installed=None, previous_file=None, remembered=None):
-    """The kept choice, else the installed version and language, else the installed language, else the
+def _rank(version):
+    """What a version's text says about its age: its numbers and the candidate's number (none: after every
+    candidate). None for a text without a rank: a dated snapshot (its number names a coming release, not
+    what was published before it), a development build, a version that cannot be read. The Lua Scripts
+    wrote "2.0 - 240229" up to 2.1.0; there the date only follows the number."""
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)(?:[-.]RC([0-9]+)| - [0-9]{6})?", version, re.I) if version and len(version) <= 81 else None
+    if not match:
+        return None
+    numbers = [int(part) for part in match[1].split(".")]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()  # 2.3 and 2.3.0 are the same version
+    return numbers, (0, int(match[2])) if match[2] else (1, 0)
+
+
+def compare_versions(a, b):
+    """Above 0 when a is the newer version, below 0 when it is the older one, 0 for the same one, None
+    when that is not known."""
+    x, y = _rank(a), _rank(b)
+    return None if x is None or y is None else (x > y) - (x < y)
+
+
+def _is_newer(a, b):
+    return (compare_versions(a, b) or 0) > 0
+
+
+def _newest(releases):
+    """The highest version, whatever its date; of those without a rank the first in the list, and only
+    if there is no other."""
+    best = None
+    for release in releases:
+        if _rank(release["version"]) and (best is None or _is_newer(release["version"], best["version"])):
+            best = release
+    return best or next(iter(releases), None)
+
+
+def _target_for(offered, version=None, visible=None):
+    """The version of `offered` meant for a card that holds `version`: the newest release. Test versions
+    count only where no release is offered or the card's version is newer than all of them, so a release
+    never moves to a test version by itself. A version without a rank stays where it is offered.
+    visible: every version shown, of which `offered` may be those in one language."""
+    release, highest = (_newest([r for r in rows if r.get("channel") == "release"]) for rows in (offered, offered if visible is None else visible))
+    if version and not _rank(version):
+        return next((r for r in offered if r["version"] == version), None) or release or (None if highest else _newest(offered))
+    return release if highest and not _is_newer(version, highest["version"]) else _newest(offered)
+
+
+def _in_language(visible, language):
+    """The versions in the card's language; all of them when the card names none."""
+    return [r for r in visible if r.get("language") in (language, "all")] if language else visible
+
+
+def standing(visible, installed=None):
+    """How the version on the card stands to those offered: (state, target, elsewhere, test).
+    state: "none", "update", "current", "newer" (than all of them), "incomparable" (one of the two has no
+    rank), "unreadable" (the card names no version), "uncertain" (something else about the package could not be
+    read) or "language" (none meant for the card is in its language).
+    target: the version meant for the card, in its language. elsewhere: a newer version that is not
+    offered in that language. test: a newer test version beside an up-to-date release, while test
+    versions are shown."""
+    if not installed or not visible:
+        return "none", None, None, None
+    version, own = installed.get("version"), _in_language(visible, installed.get("language"))
+    target, overall = _target_for(own, version, visible), _target_for(visible, version)
+    if not target:
+        return "language", None, overall, None
+    elsewhere = overall if _is_newer(overall["version"], target["version"]) and _is_newer(overall["version"], version) else None
+    if installed.get("uncertain"):
+        return "uncertain", target, elsewhere, None
+    # Every version text starts with a digit; anything else says that there is none.
+    if not version or not re.match(r"[0-9]", version):
+        return "unreadable", target, elsewhere, None
+    order = compare_versions(target["version"], version)
+    # The same text is the same version; without a rank it is the newest one only where nothing else is
+    # offered as a release.
+    same = order == 0 or (order is None and target["version"] == version and target is _newest(own)
+                          and not any(r.get("channel") == "release" for r in visible))
+    if not same:
+        return "incomparable" if order is None else "update" if order > 0 else "newer", target, elsewhere, None
+    return "current", target, elsewhere, _newest([r for r in own if r.get("channel") != "release" and _is_newer(r["version"], version)])
+
+
+def preferred_release(visible, installed=None, picked=None, remembered=None):
+    """The version picked by hand, else the one meant for the card in the installed language, else the
     newest version in the language the pilot once chose for this package (`remembered`), else in English.
     A version without the remembered language is not passed over for an older one that has it."""
-    newest = next((r for r in visible if r.get("language") in ("en", "all")), visible[0] if visible else None)
     version, language = (installed or {}).get("version"), (installed or {}).get("language")
-    for test in (lambda r: previous_file is not None and r.get("file") == previous_file,
-                 lambda r: r.get("version") == version and r.get("language") == language,
-                 lambda r: r.get("language") == language,
-                 lambda r: r.get("tag") == visible[0].get("tag") and r.get("language") == remembered):
-        found = next((r for r in visible if test(r)), None)
-        if found:
-            return found
-    return newest
+    best = _target_for(visible, version)
+    english = [r for r in visible if r.get("language") in ("en", "all")]
+    return (next((r for r in visible if picked is not None and r.get("file") == picked), None)
+            or (_target_for(_in_language(visible, language), version, visible) if language else None)
+            or next((r for r in visible if r.get("tag") == best.get("tag") and r.get("language") == remembered), None)
+            or next((r for r in visible if r.get("tag") == best.get("tag") and r.get("language") == "en"), None)
+            # What is on the card is not offered an older version for the sake of English.
+            or (best if installed else _target_for(english, version, visible)) or best)
 
 
 def install_reason(card, tab, pending, offline, ticked, ready):
@@ -223,9 +303,26 @@ def install_reason(card, tab, pending, offline, ticked, ready):
     return "" if ready else "reason.notReady"
 
 
-def preselected(installed, previous=None):
-    """A package already on the card starts ticked; a choice the pilot made is kept."""
-    return bool(installed) if previous is None else previous
+def ticked(installed, state, shown, tick=None):
+    """Whether a package is ticked, and whether the pilot's own tick still counts: (ticked, kept).
+    shown: what the row shows, {"id": a version's tag or a development build's branch, "language": "" while
+    that is looked up, "development": bool}. tick: {"on": bool, "given": what the row showed when the pilot
+    set it or took it away}, or None.
+    Without a tick of the pilot's, a package on the card is ticked, unless what the list offers could be a
+    step back, is in another language or is a development build. A tick taken away stays away. A tick the
+    pilot set holds for what it was given for; for a package that is not on the card also for another
+    version in the same language."""
+    if tick and not tick["on"]:
+        return False, True
+    if tick:
+        given = tick["given"]
+        language = given["language"] == shown["language"]
+        development = given.get("development", False), shown.get("development", False)
+        if given["id"] == shown["id"] and development[0] == development[1] and (language or not given["language"] or not shown["language"]):
+            return True, True
+        if not installed and language and not any(development):
+            return True, True
+    return bool(installed) and not shown.get("development", False) and state not in ("newer", "incomparable", "uncertain", "language"), False
 
 
 def channel(tag):
@@ -1023,6 +1120,10 @@ def space_needed(sizes, cluster):
     return sum(-(-size // cluster) * cluster for size in sizes)
 
 
+# Stands for the text of a version file that is there and cannot be read; no pattern finds a version in it.
+UNREADABLE = "\0"
+
+
 def read_text(store, path):
     data = store.read(path)
     return None if data is None else data.decode("utf-8", errors="replace")
@@ -1133,6 +1234,34 @@ class CardView:
         self.go()
         return read_text(self.store, path)
 
+    def describing(self, path, expected, read, not_there, unreadable):
+        """A read that only describes a package. If it fails and the card still has the name, it is this file
+        or folder alone: the recognition goes on, and with it the search for an unfinished installation. If
+        the name is not found any more or the lookup fails, the card may be gone, and the error stands."""
+        try:
+            return read(path)
+        except Cancelled:
+            raise
+        except Exception as error:
+            self.go()
+            try:
+                kind = self.store.kind(path)
+            except Exception:
+                kind = None
+            if kind is None:
+                raise
+            note(f"{path} could not be read, the recognition goes on without it: {error}")
+            return unreadable if kind == expected else not_there
+
+    def evidence(self, path):
+        """A file's text; None when there is no such file, UNREADABLE when there is one that cannot be read."""
+        return self.describing(path, "file", self.text, None, UNREADABLE)
+
+    def names(self, path):
+        """The names in a folder; none when there is no such folder, None when there is one that cannot be listed."""
+        self.go()
+        return self.describing(path, "directory", self.store.list, [], None)
+
 
 def identify(store, stop=None):
     """Which radio's card this is, from the card root's listing and RADIO/radio.yml alone, without
@@ -1164,36 +1293,48 @@ def recognise(store, stop=None):
     system = result["system"]
     value = _value
     packages = result["packages"]
-    candidates = []
+    # Packages of which something could not be read (the language, the build, which of two layouts runs):
+    # they are not compared and not ticked by themselves.
+    uncertain = result["uncertain"] = set()
+    candidates, unread = [], set()
     if system == "EdgeTX":
         # SCRIPTS and SCRIPTS/TOOLS are listed once: they say which of the layouts, the entry and the
         # Lua Scripts are there at all, so none of them is looked up on its own.
         card.list("SCRIPTS")
         card.list("SCRIPTS/TOOLS")
-        entry = card.text("SCRIPTS/TOOLS/rfsuite.lua") or ""
+        entry = card.evidence("SCRIPTS/TOOLS/rfsuite.lua") or ""
         for layout in CORE_LAYOUTS:
             # Older layouts are still read where they are there: the entry may start one of them.
             if card.known(layout) in (None, "file"):
                 continue
-            info = card.text(layout + "/lib/version.lua")
+            info = card.evidence(layout + "/lib/version.lua")
             if info is not None:
-                candidates.append((layout, suite_version(info) or "unknown",
-                                   value(card.text(layout + "/lib/system_locale.lua"), r'local BAKED\s*=\s*"([\w-]+)"')))
+                locale = card.evidence(layout + "/lib/system_locale.lua")
+                candidates.append((layout, suite_version(info) or "unknown", value(locale, r'local BAKED\s*=\s*"([\w-]+)"')))
+                if locale == UNREADABLE:
+                    unread.add(layout)
         if candidates:
             selected = next((row for row in candidates if row[0].lower() in entry.lower()), candidates[0])
             packages["edgetx-suite"] = selected[1:]
+            if selected[0] in unread or (entry == UNREADABLE and len(candidates) > 1):
+                uncertain.add("edgetx-suite")
         rf2 = card.kind("SCRIPTS/RF2") == "directory"
-        scripts_text = card.text("SCRIPTS/RF2/rf2.lua") if rf2 else None
-        legacy_text = card.text("SCRIPTS/RF2/ui.lua") if rf2 else None
-        if scripts_text is not None or legacy_text is not None:
+        scripts_text = card.evidence("SCRIPTS/RF2/rf2.lua") if rf2 else None
+        # Only a card whose rf2.lua names no version is asked for the older file; not one whose rf2.lua cannot be read.
+        legacy_text = card.evidence("SCRIPTS/RF2/ui.lua") if rf2 and scripts_text != UNREADABLE and not scripts_version(scripts_text) else None
+        # An rf2.lua is the package's; a ui.lua alone only if it names the package's version.
+        if scripts_text is not None or scripts_version(None, legacy_text):
             packages["lua-scripts"] = (scripts_version(scripts_text, legacy_text) or "unknown", "all")
         elif card.kind("SCRIPTS/TOOLS/rf.lua") == "file":
             packages["lua-scripts"] = ("RF 1.x", "all")
     if system == "Ethos":
         card.list("scripts")
-        main = card.text("scripts/rfsuite/main.lua")
+        main = card.evidence("scripts/rfsuite/main.lua")
         if main is not None:
-            languages = [name for name, kind in store.list("scripts/rfsuite/audio")
+            audio = card.names("scripts/rfsuite/audio")
+            if audio is None:
+                uncertain.add("ethos-suite")
+            languages = [name for name, kind in audio or ()
                          if kind == "directory" and re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?", name)]
             packages["ethos-suite"] = (ethos_version(main) or "unknown",
                                        languages[0] if len(languages) == 1 else None)
@@ -1209,7 +1350,9 @@ def recognise(store, stop=None):
         for directory in directories:
             if card.known(directory) in (None, "file"):
                 continue
-            record = card.text(directory + "/rotorflight-build.json")
+            record = card.evidence(directory + "/rotorflight-build.json")
+            if record == UNREADABLE and package in packages:
+                uncertain.add(package)
             if not record:
                 continue
             try:

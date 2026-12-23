@@ -1,6 +1,7 @@
 import type { CardInfo, CardStore, Entry, InstalledPackage } from "./model.js";
 import { entryIn, key } from "./paths.js";
 import { Cancelled, inOperation, readText } from "./store.js";
+import { note } from "./trace.js";
 
 const edgetxFolders = ["IMAGES", "LOGS", "MODELS", "RADIO", "SCREENSHOTS", "SOUNDS", "TEMPLATES", "THEMES", "WIDGETS"];
 /** Where an EdgeTX suite keeps its core, newest layout first; each has lib/version.lua. */
@@ -15,17 +16,27 @@ function version(text: string | null, patterns: RegExp[]): string | null {
 /** RFSuite for EdgeTX: `<layout>/lib/version.lua` (M.MAJOR, M.MINOR, M.PATCH). */
 export const suiteVersion = (versionLua: string | null) =>
   version(versionLua, [/M\.MAJOR\s*=\s*(\d+)/, /M\.MINOR\s*=\s*(\d+)/, /M\.PATCH\s*=\s*(\d+)/]);
+/** A suite built from source has a plain number in lib/version.lua; build.txt ("<16 hex digits>-<version>")
+ * names the build behind it, for example 0.3.1-master-0123456789ab. Any other build.txt changes nothing. */
+function suiteBuildVersion(plain: string | null, build: string | null): string | null {
+  const named = pick(build, /^[0-9a-f]{16}-([0-9][0-9A-Za-z.-]{0,80})$/);
+  return plain && named?.startsWith(plain + "-") ? named : plain;
+}
 /** RFSuite for Ethos: scripts/rfsuite/main.lua (major, minor, revision and an optional suffix).
  * The published releases write the whole version into the suffix (suffix = "2.3.1-20260908"
- * beside revision = 0); a suffix that is a version of its own is the version. */
+ * beside revision = 0); a suffix that is a version of its own is the version. 2.1 and the first
+ * candidates of 2.2.0 name it as config.Version instead. */
 export function ethosVersion(mainLua: string | null): { version: string | null; suffix: string | null } {
   const plain = version(mainLua, [/\bmajor\s*=\s*(\d+)/, /\bminor\s*=\s*(\d+)/, /\brevision\s*=\s*(\d+)/]);
   const suffix = pick(mainLua, /\bsuffix\s*=\s*"([^"]*)"/);
   if (plain && suffix && /^\d+\.\d+/.test(suffix)) return { version: suffix, suffix };
-  return { version: plain ? plain + (suffix ? (suffix.startsWith("-") ? suffix : "-" + suffix) : "") : null, suffix };
+  return { version: plain ? plain + (suffix ? (suffix.startsWith("-") ? suffix : "-" + suffix) : "") : pick(mainLua, /config\.Version\s*=\s*"([^"]+)"/), suffix };
 }
-/** Rotorflight Lua Scripts: SCRIPTS/RF2/rf2.lua (luaVersion). */
-export const scriptsVersion = (rf2Lua: string | null) => pick(rf2Lua, /luaVersion\s*=\s*"([^"]+)"/);
+/** Rotorflight Lua Scripts: SCRIPTS/RF2/rf2.lua (luaVersion), up to 2.2.0 SCRIPTS/RF2/ui.lua (LUA_VERSION). */
+export const scriptsVersion = (rf2Lua: string | null, uiLua: string | null = null) =>
+  pick(rf2Lua, /luaVersion\s*=\s*"([^"]+)"/) ?? pick(uiLua, /LUA_VERSION\s*=\s*"([^"]+)"/);
+/** Stands for the text of a version file that is there and cannot be read; no pattern finds a version in it. */
+const UNREADABLE = "\0";
 /** What a recognition knows from the folders it listed: the card root always, then SCRIPTS and
  * SCRIPTS/TOOLS (or scripts on Ethos), each a handful of entries. A name in a listed folder is
  * answered from the listing; anything else is looked up on the card, as the kind expected, and
@@ -77,6 +88,28 @@ class CardView {
     this.go();
     return readText(this.store, path);
   }
+  /** A read that only describes a package. If it fails and the card still has the name, it is this file or
+   * folder alone: the recognition goes on, and with it the search for an unfinished installation. If the
+   * name is not found any more or the lookup fails, the card may be gone, and the error stands. */
+  private async describing<T>(path: string, expected: Entry["kind"], read: () => Promise<T>, notThere: T, unreadable: T): Promise<T> {
+    try { return await read(); }
+    catch (error) {
+      if (error instanceof Cancelled) throw error;
+      this.go();
+      const kind = await this.store.kind(path, expected, true).catch(() => null);
+      if (!kind) throw error;
+      note(path + " could not be read, the recognition goes on without it: " + String(error));
+      return kind === expected ? unreadable : notThere;
+    }
+  }
+  /** A file's text; null when there is no such file, UNREADABLE when there is one that cannot be read. */
+  evidence(path: string): Promise<string | null> {
+    return this.describing<string | null>(path, "file", () => this.text(path), null, UNREADABLE);
+  }
+  /** The names in a folder; none when there is no such folder, null when there is one that cannot be listed. */
+  names(path: string): Promise<Entry[] | null> {
+    return this.describing<Entry[] | null>(path, "directory", () => this.list(path), [], null);
+  }
 }
 
 export async function recognise(store: CardStore, signal?: AbortSignal): Promise<CardInfo> {
@@ -120,7 +153,7 @@ async function recogniseCard(card: CardView): Promise<CardInfo> {
     // Lua Scripts are there at all, so none of them is looked up as a file and as a folder.
     await card.list("SCRIPTS");
     await card.list("SCRIPTS/TOOLS");
-    const entry = await card.text("SCRIPTS/TOOLS/rfsuite.lua");
+    const entry = await card.evidence("SCRIPTS/TOOLS/rfsuite.lua");
     const layouts: InstalledPackage[] = [];
     for (const layout of coreLayouts) {
       // Older layouts are still read where they are there: the entry may start one of them, and
@@ -128,34 +161,43 @@ async function recogniseCard(card: CardView): Promise<CardInfo> {
       // its version file is read directly, and the folder looked up only when that is missing.
       const here = card.known(layout);
       if (here === null || here === "file") continue;
-      const info = await card.text(layout + "/lib/version.lua");
+      const info = await card.evidence(layout + "/lib/version.lua");
       if (info === null) {
         if (here === "directory" || await card.has(layout, "directory")) result.leftovers.push(layout);
         continue;
       }
+      const stamp = await card.evidence(layout + "/build.txt"), locale = await card.evidence(layout + "/lib/system_locale.lua");
+      const build = stamp === UNREADABLE ? null : stamp?.trim() || null;
       layouts.push({ id: "edgetx-suite", layout,
-        version: suiteVersion(info),
-        language: pick(await card.text(layout + "/lib/system_locale.lua"), /local BAKED\s*=\s*"([\w-]+)"/),
-        build: (await card.text(layout + "/build.txt"))?.trim() || null });
+        version: suiteBuildVersion(suiteVersion(info), build),
+        language: pick(locale, /local BAKED\s*=\s*"([\w-]+)"/),
+        build, ...(stamp === UNREADABLE || locale === UNREADABLE ? { uncertain: true as const } : {}) });
     }
     const active = layouts.find((installed) => entry?.toLowerCase().includes(key(installed.layout!))) ?? layouts[0];
     if (active) {
+      if (entry === UNREADABLE && layouts.length > 1) active.uncertain = true;
       result.packages.push(active);
       for (const inactive of layouts) if (inactive !== active) result.leftovers.push(inactive.layout!);
     }
-    const rf2 = await card.has("SCRIPTS/RF2", "directory") ? await card.text("SCRIPTS/RF2/rf2.lua") : null;
-    if (rf2 !== null) result.packages.push({ id: "lua-scripts", version: scriptsVersion(rf2), language: "all", build: null });
-    else if (await card.has("SCRIPTS/RF2", "directory")) result.leftovers.push("SCRIPTS/RF2");
+    if (await card.has("SCRIPTS/RF2", "directory")) {
+      const rf2 = await card.evidence("SCRIPTS/RF2/rf2.lua");
+      // Only a card whose rf2.lua names no version is asked for the older file; not one whose rf2.lua cannot be read.
+      const ui = rf2 !== UNREADABLE && scriptsVersion(rf2) === null ? await card.evidence("SCRIPTS/RF2/ui.lua") : null;
+      // An rf2.lua is the package's; a ui.lua alone only if it names the package's version.
+      if (rf2 !== null || scriptsVersion(null, ui) !== null) result.packages.push({ id: "lua-scripts", version: scriptsVersion(rf2, ui), language: "all", build: null });
+      else result.leftovers.push("SCRIPTS/RF2");
+    }
   } else if (result.system === "Ethos") {
     const layout = "scripts/rfsuite";
     await card.list("scripts");
-    const main = await card.text(layout + "/main.lua");
+    const main = await card.evidence(layout + "/main.lua");
     if (main !== null) {
       const { version: installedVersion, suffix } = ethosVersion(main);
-      const locales = (await card.list(layout + "/audio")).filter((entry) => entry.kind === "directory" &&
+      const audio = await card.names(layout + "/audio");
+      const locales = (audio ?? []).filter((entry) => entry.kind === "directory" &&
         /^[a-z]{2}(?:-[a-z]{2})?$/.test(entry.name));
       result.packages.push({ id: "ethos-suite", layout, version: installedVersion,
-        language: locales.length === 1 ? locales[0].name : null, build: suffix || null });
+        language: locales.length === 1 ? locales[0].name : null, build: suffix || null, ...(audio ? {} : { uncertain: true as const }) });
     } else if (await card.has(layout, "directory")) result.leftovers.push(layout);
   }
   return result;

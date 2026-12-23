@@ -51,6 +51,9 @@ export interface InstalledPackage {
   language: string | null;
   build: string | null;
   layout?: string;
+  /** Something about it could not be read (its language, its build, which of two layouts runs), so it is
+   * not compared and not ticked by itself. */
+  uncertain?: true;
 }
 
 export interface CardInfo {
@@ -75,8 +78,9 @@ export interface Entry {
 // Only paths relative to the selected card root may reach a store.
 export interface CardStore {
   readonly label: string;
-  /** `expected`: the kind the caller looks for, where it knows it; a store may open that kind first. */
-  kind(path: string, expected?: Entry["kind"]): Promise<Entry["kind"] | null>;
+  /** `expected`: the kind the caller looks for, where it knows it; a store may open that kind first.
+   * `now`: ask the card itself, not what the store learned about it earlier in the operation. */
+  kind(path: string, expected?: Entry["kind"], now?: boolean): Promise<Entry["kind"] | null>;
   list(path: string): Promise<Entry[]>;
   read(path: string): Promise<Uint8Array | null>;
   /** The size of a file without reading it; a store without it is read instead. */
