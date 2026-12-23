@@ -1,6 +1,6 @@
 {
   "name": "Wingflight Updater",
-  "short_name": "RF Updater",
+  "short_name": "WF Updater",
   "description": "Install and update the Wingflight software on a radio's card from the browser.",
   "start_url": "./",
   "scope": "./",

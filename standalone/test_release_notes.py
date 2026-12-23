@@ -56,7 +56,7 @@ class Notes(unittest.TestCase):
         def answer(url, limit, timeout=20):
             calls.append(url)
             policy = next(p for p in catalogue.policies.values() if url.startswith(f"https://api.github.com/repos/{p['repository']}/releases?"))
-            name = {"edgetx-suite": "rfsuite-radio-install-v1.0.0_en.zip", "lua-scripts": "wingflight-lua-edgetx-1.0.0.zip",
+            name = {"lua-scripts": "wingflight-lua-edgetx-1.0.0.zip",
                     "ethos-suite": "wingflight-lua-ethos-suite-1.0.0-en.zip"}[policy["id"]]
             return json.dumps([{"tag_name": "release/1.0.0", "published_at": "2026-01-01T00:00:00Z",
                                 "body": "<script>x</script>\r\nNotes" if policy["id"] == "lua-scripts" else None,
@@ -65,7 +65,7 @@ class Notes(unittest.TestCase):
 
         with patch.object(core, "fetch", side_effect=answer):
             releases = catalogue.refresh_github()
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 2)
         self.assertEqual(notes_for(catalogue.notes, "lua-scripts", "release/1.0.0"), ("notes", "<script>x</script>\nNotes"))
         self.assertEqual(notes_for(catalogue.notes, "ethos-suite", "release/1.0.0"), ("empty", ""))
         self.assertTrue(all("notes" not in release and "body" not in release for release in releases),
@@ -90,8 +90,14 @@ class NotesWindow(unittest.TestCase):
         self.card = tempfile.TemporaryDirectory()
         populate(Path(self.card.name), EDGE_CARD)
         catalogue = Catalogue(catalogue_path())
-        lua = [r for r in catalogue.releases if r["packageId"] == "lua-scripts" and r["channel"] == "release"]
-        self.first, self.second = lua[0], next(r for r in lua if r["tag"] != lua[0]["tag"])
+        # Two releases of the Lua Scripts, whatever the generated catalogue holds (Wingflight has
+        # published snapshots only so far).
+        snapshot = next(r for r in catalogue.releases if r["packageId"] == "lua-scripts")
+        lua = [dict(snapshot, tag=f"release/{version}", version=version, channel="release",
+                    asset=f"wingflight-lua-edgetx-{version}.zip", file=f"packages/lua-scripts/wingflight-lua-edgetx-{version}.zip")
+               for version in ("0.0.48", "0.0.47")]
+        catalogue.releases = lua + catalogue.releases
+        self.first, self.second = lua
         catalogue.notes = {("lua-scripts", self.first["tag"]): MARKUP, ("lua-scripts", self.second["tag"]): ""}
         self.patches = [patch.object(i18n, "settings_path", lambda: Path(self.settings.name) / "settings.json"),
                         patch.object(catalogue, "refresh", lambda: catalogue.releases),

@@ -13,21 +13,19 @@ import { countingCard, countingRoot, fieldCardFiles, fieldEthosFiles, localRelea
 // TypeMismatchError, a listing of the card root 14 ms). The numbers before are those of 0.1.5 on the
 // same cards, measured with these fixtures; the tests hold the new numbers, never a timing.
 
-const fieldSuite = Object.fromEntries(Object.entries(fieldCardFiles).filter(([path]) =>
-  /^(WIDGETS\/rfsuite|SOUNDS\/rf\/|TEMPLATES\/5\.Wingflight\/|SCRIPTS\/RFSUITE\/core\/|SCRIPTS\/TOOLS\/rfsuite\.lua$|SCRIPTS\/FUNCTIONS\/rfsbg\.lua$)/.test(path)));
+const fieldScripts = Object.fromEntries(Object.entries(fieldCardFiles).filter(([path]) =>
+  /^(SCRIPTS\/WF\/|SCRIPTS\/TOOLS\/wf\.lua$|SCRIPTS\/FUNCTIONS\/wfbg\.lua$|WIDGETS\/Wf(Stats|Tool)\/)/.test(path)));
 
-test("an EdgeTX card is recognised from three listings and six reads (0.1.5: 27 calls), with no Ethos marker probed", async () => {
+test("an EdgeTX card is recognised from two listings and two reads, with no Ethos marker probed", async () => {
   const card = await countingCard(fieldCardFiles);
   const info = await recognise(card);
   assert.equal(info.system, "EdgeTX");
   assert.equal(info.board, "tx15");
   assert.equal(info.firmware, "2.12.6");
-  assert.deepEqual(info.packages, [
-    { id: "edgetx-suite", layout: "SCRIPTS/RFSUITE/core", version: "0.3.1", language: "en", build: "059fe7cd" },
-    { id: "lua-scripts", version: "2.3.0", language: "all", build: null }]);
+  assert.deepEqual(info.packages, [{ id: "lua-scripts", version: "0.0.46", language: "all", build: null }]);
   assert.deepEqual(info.leftovers, []);
   assert.equal(info.storage, null);
-  assert.deepEqual(card.calls, { kind: 0, list: 3, read: 6, size: 0 });
+  assert.deepEqual(card.calls, { kind: 0, list: 2, read: 2, size: 0 });
 });
 
 test("an Ethos card is recognised from three listings and one read (0.1.5: 19 calls)", async () => {
@@ -39,25 +37,19 @@ test("an Ethos card is recognised from three listings and one read (0.1.5: 19 ca
   assert.deepEqual(card.calls, { kind: 0, list: 3, read: 1, size: 0 });
 });
 
-test("Lua Scripts up to 2.2.0 name their version in ui.lua: one more read, on such a card only", async () => {
-  const { "SCRIPTS/WF/wf.lua": _named, ...rest } = fieldCardFiles;
-  for (const [files, version, read] of [
-    [{ "SCRIPTS/WF/wf.lua": 'luaVersion = "2.2.1"', "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"' }, "2.2.1", 6],
-    [{ "SCRIPTS/WF/wf.lua": "rf2 = {}", "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"' }, "2.2.0", 7],
-    [{ "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.0 - 240229"' }, "2.0 - 240229", 7], // 2.0.0 had no wf.lua
-    [{ "SCRIPTS/WF/wf.lua": "", "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"' }, "2.2.0", 7], // empty is not unreadable
-    [{ "SCRIPTS/WF/wf.lua": "rf2 = {}" }, null, 7]
-  ]) {
-    const card = await countingCard({ ...rest, ...files });
+const { "SCRIPTS/WF/wf.lua": _named, ...withoutScripts } = fieldCardFiles;
+
+test("the Lua Scripts' version is read from wf.lua; a SCRIPTS/WF without one is left over", async () => {
+  for (const [text, version] of [['luaVersion = "0.0.47"', "0.0.47"], ['luaVersion = "2.3.0"', null], ["wf = {}", null], ["", null]]) {
+    const card = await countingCard({ ...fieldCardFiles, "SCRIPTS/WF/wf.lua": text });
     const info = await recognise(card);
-    assert.deepEqual(info.packages.find((entry) => entry.id === "lua-scripts"), { id: "lua-scripts", version, language: "all", build: null });
+    assert.deepEqual(info.packages, [{ id: "lua-scripts", version, language: "all", build: null }], text);
     assert.deepEqual(info.leftovers, []);
-    assert.deepEqual(card.calls, { kind: 0, list: 3, read, size: 0 });
+    assert.deepEqual(card.calls, { kind: 0, list: 2, read: 2, size: 0 });
   }
-  const card = await countingCard({ ...rest, "SCRIPTS/WF/settings.lua": "pilot" });
-  const info = await recognise(card);
+  const info = await recognise(await countingCard(withoutScripts));
   assert.equal(info.packages.some((entry) => entry.id === "lua-scripts"), false);
-  assert.deepEqual(info.leftovers, ["SCRIPTS/WF"], "a folder without either file is no installation");
+  assert.deepEqual(info.leftovers, ["SCRIPTS/WF"], "a folder without wf.lua is no installation");
 });
 
 test("Ethos 2.1 names its version as config.Version, read from the same file", async () => {
@@ -69,24 +61,15 @@ test("Ethos 2.1 names its version as config.Version, read from the same file", a
 // What describes a package must not stop the recognition: after it comes the search for an unfinished
 // installation. A file that is there and cannot be read still says that the package is there; a folder
 // of that name says nothing.
-const { "SCRIPTS/WF/wf.lua": _named, ...withoutScripts } = fieldCardFiles;
 const described = [
   // [files, path, what the card is taken for when it cannot be read, and when it is a folder]: package, version, language, build
-  [{ ...fieldCardFiles, "SCRIPTS/WF/wf.lua": "rf2 = {}", "SCRIPTS/WF/ui.lua": "ui" }, "SCRIPTS/WF/ui.lua", ["lua-scripts", null, "all", null], ["lua-scripts", null, "all", null]],
-  // Without an wf.lua only a ui.lua that names a version is an installed package.
-  [{ ...withoutScripts, "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.0"' }, "SCRIPTS/WF/ui.lua", null, null, "lua-scripts"],
   [fieldCardFiles, "SCRIPTS/WF/wf.lua", ["lua-scripts", null, "all", null], null],
-  [{ ...fieldCardFiles, "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"' }, "SCRIPTS/WF/wf.lua", ["lua-scripts", null, "all", null], ["lua-scripts", "2.2.0", "all", null]],
-  [fieldCardFiles, "SCRIPTS/RFSUITE/core/lib/version.lua", ["edgetx-suite", null, "en", "059fe7cd"], null],
-  [fieldCardFiles, "SCRIPTS/RFSUITE/core/build.txt", ["edgetx-suite", "0.3.1", "en", null, "uncertain"], ["edgetx-suite", "0.3.1", "en", null]],
-  [fieldCardFiles, "SCRIPTS/RFSUITE/core/lib/system_locale.lua", ["edgetx-suite", "0.3.1", null, "059fe7cd", "uncertain"], ["edgetx-suite", "0.3.1", null, "059fe7cd"]],
-  [fieldCardFiles, "SCRIPTS/TOOLS/rfsuite.lua", ["edgetx-suite", "0.3.1", "en", "059fe7cd"], ["edgetx-suite", "0.3.1", "en", "059fe7cd"]],
   [fieldEthosFiles, "scripts/wfsuite/main.lua", ["ethos-suite", null, "en", null], null]
 ];
-const leftover = { "lua-scripts": "SCRIPTS/WF", "edgetx-suite": "SCRIPTS/RFSUITE/core", "ethos-suite": "scripts/wfsuite" };
+const leftover = { "lua-scripts": "SCRIPTS/WF", "ethos-suite": "scripts/wfsuite" };
 const taken = (info, id) => { const found = info.packages.find((entry) => entry.id === id); return found ? [found.id, found.version, found.language, found.build, ...(found.uncertain ? ["uncertain"] : [])] : null; };
 
-for (const [files, path, unreadable, folder, id = unreadable[0]] of described) test("recognition goes on without " + path + (files["SCRIPTS/WF/ui.lua"] && files["SCRIPTS/WF/wf.lua"] ? " beside the other version file" : ""), async () => {
+for (const [files, path, unreadable, folder, id = unreadable[0]] of described) test("recognition goes on without " + path, async () => {
   const card = await countingCard(files), plain = card.read.bind(card), lookup = card.kind.bind(card);
   card.read = async (name) => { if (name === path) throw new DOMException("not readable", "NotReadableError"); return plain(name); };
   assert.deepEqual(taken(await recognise(card), id), unreadable, "there, but not readable");
@@ -107,42 +90,21 @@ for (const [files, path, unreadable, folder, id = unreadable[0]] of described) t
   if (!folder) assert(info.leftovers.includes(leftover[id]), "named as left over, not as installed");
 });
 
-test("whether a file is still there is asked of the card, not of the listing made before", async () => {
-  const entry = "SCRIPTS/TOOLS/rfsuite.lua", { "RADIO/radio.yml": _radio, [entry]: text, ...others } = fieldCardFiles;
+test("whether a file is still there is asked of the card, not of the folder handle opened before", async () => {
+  const entry = "SCRIPTS/WF/wf.lua", { "RADIO/radio.yml": _radio, [entry]: text, ...others } = fieldCardFiles;
   const read = async (files, pulled) => {
-    let tools;
+    let folder;
     const { root } = countingRoot(files, { onRead: (name) => {
-      if (name !== "rfsuite.lua") return;
-      if (pulled) void tools.removeEntry(name);
+      if (name !== "wf.lua") return;
+      if (pulled) void folder.removeEntry(name);
       throw new DOMException("not readable", "NotReadableError");
     } });
-    tools = await (await root.getDirectoryHandle("SCRIPTS")).getDirectoryHandle("TOOLS");
+    folder = await (await root.getDirectoryHandle("SCRIPTS")).getDirectoryHandle("WF");
     return recognise(new BrowserCardStore(root));
   };
-  // A card known by its folders alone, without RADIO/radio.yml: the entry cannot be read, the rest is.
-  assert.deepEqual(taken(await read({ ...others, [entry]: text }, false), "edgetx-suite"), ["edgetx-suite", "0.3.1", "en", "059fe7cd"]);
+  // A card known by its folders alone, without RADIO/radio.yml: wf.lua cannot be read, the rest is.
+  assert.deepEqual(taken(await read({ ...others, [entry]: text }, false), "lua-scripts"), ["lua-scripts", null, "all", null]);
   await assert.rejects(read({ ...others, [entry]: text }, true), { name: "NotReadableError" });
-  // A folder of that name, on a card that is lost when it is asked for.
-  const card = await countingCard({ ...fieldCardFiles, [entry]: "listed as a folder" }), list = card.list.bind(card), plain = card.read.bind(card);
-  let gone = false;
-  card.list = async (path) => (await list(path)).map((found) => path === "SCRIPTS/TOOLS" && found.name === "rfsuite.lua" ? { ...found, kind: "directory" } : found);
-  card.read = async (path) => { if (path === entry) { gone = true; throw new DOMException("gone", "NotReadableError"); } return gone ? null : plain(path); };
-  card.kind = async () => null;
-  await assert.rejects(recognise(card), { name: "NotReadableError" });
-});
-
-test("a ui.lua that names no version is no installed package without an wf.lua", async () => {
-  const info = await recognise(await countingCard({ ...withoutScripts, "SCRIPTS/WF/ui.lua": "-- the pilot's own" }));
-  assert.equal(taken(info, "lua-scripts"), null);
-  assert.deepEqual(info.leftovers, ["SCRIPTS/WF"]);
-});
-
-test("with two suites on the card and an entry that cannot be read, which one runs is uncertain", async () => {
-  const entry = "SCRIPTS/TOOLS/rfsuite.lua";
-  const card = await countingCard({ ...fieldCardFiles, "SCRIPTS/TOOLS/rfsuite-core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1\n" }), plain = card.read.bind(card);
-  assert.deepEqual(taken(await recognise(card), "edgetx-suite"), ["edgetx-suite", "0.3.1", "en", "059fe7cd"]);
-  card.read = async (name) => { if (name === entry) throw new DOMException("not readable", "NotReadableError"); return plain(name); };
-  assert.deepEqual(taken(await recognise(card), "edgetx-suite"), ["edgetx-suite", "0.3.1", "en", "059fe7cd", "uncertain"]);
 });
 
 test("an Ethos suite whose audio folder cannot be listed has an uncertain language", async () => {
@@ -157,11 +119,14 @@ test("an Ethos suite whose audio folder is a file names no language", async () =
   assert.deepEqual(taken(info, "ethos-suite"), ["ethos-suite", "2.3.0", null, null]);
 });
 
-test("an unfinished installation is found on a card whose ui.lua cannot be read", async () => {
-  const { root } = countingRoot({ ...fieldCardFiles, "SCRIPTS/WF/wf.lua": "rf2 = {}", "SCRIPTS/WF/ui.lua/kept.txt": "a folder where a file is expected" });
-  const zip = zipFiles(fieldSuite), stop = new Error("interrupted");
-  await assert.rejects(installPackage(new BrowserCardStore(root), localRelease("edgetx-suite", zip, "0.3.1"), zip,
+test("an unfinished installation is found on a card whose wf.lua cannot be read", async () => {
+  const files = { ...fieldCardFiles };
+  const { root } = countingRoot(files, { onRead: (name) => { if (unreadable && name === "wf.lua") throw new DOMException("not readable", "NotReadableError"); } });
+  let unreadable = false;
+  const zip = zipFiles(fieldScripts), stop = new Error("interrupted");
+  await assert.rejects(installPackage(new BrowserCardStore(root), localRelease("lua-scripts", zip, "0.0.46"), zip,
     ({ journal }) => { if (journal === "staging") throw stop; }), stop);
+  unreadable = true;
   const before = globalThis.window;
   globalThis.window = { showDirectoryPicker: async () => root };
   try {
@@ -171,39 +136,17 @@ test("an unfinished installation is found on a card whose ui.lua cannot be read"
   } finally { if (before === undefined) delete globalThis.window; else globalThis.window = before; }
 });
 
-test("a suite built from source is told from the release of the same number by its build.txt, with no more reads", async () => {
-  for (const [build, version] of [["0123456789abcdef-0.3.1-master-0123456789ab\n", "0.3.1-master-0123456789ab"], ["0123456789abcdef-0.3.1\n", "0.3.1"],
-    ["0123456789abcdef-0.4.0-master-0123456789ab\n", "0.3.1"], ["059fe7cd\n", "0.3.1"]]) {
-    const card = await countingCard({ ...fieldCardFiles, "SCRIPTS/RFSUITE/core/build.txt": build });
-    assert.equal((await recognise(card)).packages[0].version, version);
-    assert.deepEqual(card.calls, { kind: 0, list: 3, read: 6, size: 0 });
-  }
-});
-
-test("the older layouts are still read where the listing shows them, so the entry decides the active one", async () => {
-  const card = await countingCard({
-    ...fieldCardFiles,
-    "SCRIPTS/TOOLS/rfsuite.lua": 'loadScript("/SCRIPTS/TOOLS/rfsuite-core/main.lua")',
-    "SCRIPTS/TOOLS/rfsuite-core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1\n",
-    "SCRIPTS/TOOLS/rfsuite/readme.txt": "an old folder without a version"
-  });
-  const info = await recognise(card);
-  assert.equal(info.packages[0].layout, "SCRIPTS/TOOLS/rfsuite-core");
-  assert.equal(info.packages[0].version, "0.2.1");
-  assert.deepEqual(info.leftovers.sort(), ["SCRIPTS/RFSUITE/core", "SCRIPTS/TOOLS/rfsuite"]);
-});
-
-test("through the browser, recognition opens 7 folders on EdgeTX, 3 on Ethos, and never a folder as a file (0.1.5: 36 and 8, and 10 wrong-kind lookups)", async () => {
-  for (const [files, opened, before] of [ [fieldCardFiles, 7, 36], [fieldEthosFiles, 3, 8] ]) {
+test("through the browser, recognition opens 3 folders on EdgeTX, 3 on Ethos, and never a folder as a file", async () => {
+  for (const [files, opened] of [ [fieldCardFiles, 3], [fieldEthosFiles, 3] ]) {
     const { root, counts } = countingRoot(files);
     await recognise(new BrowserCardStore(root));
-    assert.equal(counts.getDirectoryHandle, opened, "folders opened (0.1.5: " + before + ")");
+    assert.equal(counts.getDirectoryHandle, opened, "folders opened");
     assert.equal(counts.mismatch, 0);
   }
 });
 
-test("an installation opens each folder once per walk it needs, 27 in all with 14 to compare (0.1.5: 1016 and 137; 0.1.7: 31 and 14), and nothing as the wrong kind", async () => {
-  const zip = zipFiles(fieldSuite), release = localRelease("edgetx-suite", zip, "0.3.1");
+test("an installation opens each folder once per walk it needs, and nothing as the wrong kind", async () => {
+  const zip = zipFiles(fieldScripts), release = localRelease("lua-scripts", zip, "0.0.46");
   const { root, counts } = countingRoot(fieldCardFiles);
   let phase = "", compared = 0, before = 0;
   await installPackage(new BrowserCardStore(root), release, zip, (progress) => {
@@ -211,14 +154,15 @@ test("an installation opens each folder once per walk it needs, 27 in all with 1
     if (phase === "Comparing with the card") compared = counts.getDirectoryHandle - before;
     phase = progress.phase; before = counts.getDirectoryHandle;
   });
-  assert.equal(compared, 14);
-  assert.equal(counts.getDirectoryHandle, 27);
+  // The numbers of this package on this card: a change that opens more folders shows here.
+  assert.equal(compared, 2);
+  assert.equal(counts.getDirectoryHandle, 36);
   assert.equal(counts.mismatch, 0);
 });
 
 test("before an installation the card is checked once, from the root listing and RADIO/radio.yml alone", async () => {
   const card = await countingCard(fieldCardFiles);
-  const zip = zipFiles(fieldSuite), release = localRelease("edgetx-suite", zip, "0.3.1");
+  const zip = zipFiles(fieldScripts), release = localRelease("lua-scripts", zip, "0.0.46");
   const phases = [];
   let checked = null;
   await installPackage(card, release, zip, ({ phase, done }) => {
@@ -362,12 +306,12 @@ test("a refused call drops what is known below its own root folder only", async 
     } };
     const store = new BrowserCardStore(refusing);
     await store.operation(async () => {
-      await store.read("SCRIPTS/TOOLS/rfsuite.lua");
+      await store.read("SCRIPTS/TOOLS/wf.lua");
       const before = counts.getDirectoryHandle;
-      await store.read("SOUNDS/rf/warn.wav");
+      await store.read("SOUNDS/wf/warn.wav");
       assert(refused);
       const after = counts.getDirectoryHandle;
-      await store.read("SCRIPTS/TOOLS/rfsuite.lua");
+      await store.read("SCRIPTS/TOOLS/wf.lua");
       assert(after > before);
       assert.equal(counts.getDirectoryHandle, after, "SCRIPTS and SCRIPTS/TOOLS are still known");
     });
@@ -378,17 +322,17 @@ test("parallel workers that need the same folder wait for one walk", async () =>
   const { root, counts } = countingRoot(fieldCardFiles);
   const store = new BrowserCardStore(root);
   await store.operation(async () => {
-    const files = ["multibeep.wav", "warn.wav", "beep.wav"].map((name) => "SOUNDS/rf/" + name);
+    const files = ["multibeep.wav", "warn.wav", "beep.wav"].map((name) => "SOUNDS/wf/" + name);
     await Promise.all(files.map((path) => store.read(path)));
     await Promise.all(files.map((path) => store.size(path)));
   });
-  assert.equal(counts.getDirectoryHandle, 2); // SOUNDS, SOUNDS/rf
+  assert.equal(counts.getDirectoryHandle, 2); // SOUNDS, SOUNDS/wf
 });
 
 test("outside an operation nothing is kept: each call walks from the card root, as before", async () => {
   const { root, counts } = countingRoot(fieldCardFiles);
   const store = new BrowserCardStore(root);
-  await store.read("SOUNDS/rf/warn.wav"); await store.read("SOUNDS/rf/beep.wav");
+  await store.read("SOUNDS/wf/warn.wav"); await store.read("SOUNDS/wf/beep.wav");
   assert.equal(counts.getDirectoryHandle, 4);
 });
 
@@ -462,12 +406,12 @@ test("a kept folder handle the card no longer knows is walked again once from th
   const { root, removeBehind } = countingRoot(fieldCardFiles);
   const store = new BrowserCardStore(root);
   await store.operation(async () => {
-    assert.equal((await store.list("SOUNDS/rf")).length, 4);
-    removeBehind("SOUNDS/rf");
+    assert.equal((await store.list("SOUNDS/wf")).length, 4);
+    removeBehind("SOUNDS/wf");
     // Listing it again uses the kept listing; writing into it walks again and creates the folder.
-    await store.write("SOUNDS/rf/new.wav", new TextEncoder().encode("new"));
-    assert.equal(await store.kind("SOUNDS/rf/new.wav"), "file");
-    assert.deepEqual((await store.list("SOUNDS/rf")).map((entry) => entry.name), ["new.wav"]);
+    await store.write("SOUNDS/wf/new.wav", new TextEncoder().encode("new"));
+    assert.equal(await store.kind("SOUNDS/wf/new.wav"), "file");
+    assert.deepEqual((await store.list("SOUNDS/wf")).map((entry) => entry.name), ["new.wav"]);
   });
 });
 
@@ -475,19 +419,19 @@ test("a retry after InvalidStateError walks from the card root again", async () 
   setRetryPauses([0]);
   try {
     const { root, counts } = countingRoot(fieldCardFiles);
-    // The first file lookup in SOUNDS/rf is refused once, as Chrome refuses a call on a FAT card.
+    // The first file lookup in SOUNDS/wf is refused once, as Chrome refuses a call on a FAT card.
     let refused = false;
     const refusing = (handle, path) => ({ ...handle,
       async getDirectoryHandle(name, options) { return refusing(await handle.getDirectoryHandle(name, options), path ? path + "/" + name : name); },
       async getFileHandle(name, options) {
-        if (path === "SOUNDS/rf" && !refused) { refused = true; throw new DOMException("changed", "InvalidStateError"); }
+        if (path === "SOUNDS/wf" && !refused) { refused = true; throw new DOMException("changed", "InvalidStateError"); }
         return handle.getFileHandle(name, options);
       } });
     const store = new BrowserCardStore(refusing(root, ""));
     await store.operation(async () => {
-      assert.equal(new TextDecoder().decode(await store.read("SOUNDS/rf/warn.wav")), "warn");
+      assert.equal(new TextDecoder().decode(await store.read("SOUNDS/wf/warn.wav")), "warn");
     });
     assert(refused);
-    assert.equal(counts.getDirectoryHandle, 4, "SOUNDS and SOUNDS/rf opened by the first attempt and again by the retry");
+    assert.equal(counts.getDirectoryHandle, 4, "SOUNDS and SOUNDS/wf opened by the first attempt and again by the retry");
   } finally { setRetryPauses([100, 300, 1000]); }
 });

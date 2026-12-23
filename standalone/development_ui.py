@@ -201,7 +201,7 @@ class DevelopmentDialog:
             details += "\n\n" + t("development.pullWarning")
         path = None
         if install:
-            details = self.app.with_edgetx_warning(details + "\n\n" + t("development.installOn", card=self.app.store.root), [key])
+            details += "\n\n" + t("development.installOn", card=self.app.store.root)
         else:
             details += "\n\n" + t("development.export")
         if not messagebox.askyesno(t("development.confirm"), details, parent=self.window):

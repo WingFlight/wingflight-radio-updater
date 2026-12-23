@@ -15,13 +15,14 @@ import core
 from core import CardStore, Catalogue, Installer, local_release, prepare, recognise
 
 CATALOGUE = Path(__file__).resolve().parents[1] / "dist" / "catalog.json"
+# The Lua Scripts stand for any package in the installer tests: owned trees, entry files outside
+# them (SCRIPTS/TOOLS, SCRIPTS/FUNCTIONS) and a protected settings file.
 SUITE = {
-    "SCRIPTS/TOOLS/rfsuite.lua": "return 'SCRIPTS/RFSUITE/core'",
-    "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 1\nM.MINOR = 0\nM.PATCH = 0",
-    "SCRIPTS/RFSUITE/core/lib/feature.lua": "new code",
-    "SCRIPTS/RFSUITE/core/lib/system_locale.lua": 'local BAKED = "en"',
-    "SCRIPTS/RFSUITE/user/preferences.ini": "should not overwrite",
-    "SOUNDS/rf/new.wav": "new sound",
+    "SCRIPTS/TOOLS/wf.lua": "return '/SCRIPTS/WF/tool.lua'",
+    "SCRIPTS/FUNCTIONS/wfbg.lua": "background",
+    "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.0"',
+    "SCRIPTS/WF/lib/feature.lua": "new code",
+    "SCRIPTS/WF/settings.lua": "should not overwrite",
 }
 LUA = {"SCRIPTS/TOOLS/wf.lua": "new entry", "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.0"',
        "SCRIPTS/WF/settings.lua": "should not overwrite", "WIDGETS/WfTool/main.lua": "new widget"}
@@ -30,18 +31,32 @@ ETHOS = {"main.lua": 'major = 1\nminor = 0\nrevision = 0\nsuffix = ""',
 EDGE_CARD = {
     "RADIO/radio.yml": "board: TX16S\nsemver: 2.12.2",
     "MODELS/model.yml": "pilot model",
-    "SCRIPTS/TOOLS/rfsuite.lua": "old entry",
-    "SCRIPTS/TOOLS/rfsuite.luac": "old bytecode",
-    "SCRIPTS/TOOLS/rfsuite-core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1",
-    "SCRIPTS/TOOLS/rfsuite.user/preferences.ini": "old layout user",
-    "SCRIPTS/RFSUITE/user/preferences.ini": "pilot settings",
-    "SOUNDS/rf/custom.wav": "custom sound",
-    "SCRIPTS/WF/settings.lua": "rf2 settings",
+    "SCRIPTS/TOOLS/wf.lua": "old entry",
+    "SCRIPTS/TOOLS/wf.luac": "old bytecode",
+    "SCRIPTS/WF/wf.lua": 'luaVersion = "0.9"',
+    "SCRIPTS/WF/settings.lua": "pilot settings",
     "SCRIPTS/WF/old.lua": "old code",
+    "SCRIPTS/FUNCTIONS/pilot.lua": "pilot function",
 }
 ETHOS_CARD = {"radio.bin": "marker", "models/model.bin": "pilot model",
               "scripts/wfsuite/main.lua": "old entry", "scripts/wfsuite/lib/obsolete.lua": "old code",
               "scripts/other/main.lua": "other script"}
+
+
+def with_releases(catalogue, versions=("0.0.48", "0.0.47")):
+    """Adds releases to a catalogue made from its own snapshots, for the window tests that need
+    them: Wingflight has published snapshots only so far."""
+    added = []
+    for snapshot in {row["packageId"] + row["language"]: row for row in catalogue.releases}.values():
+        for version in versions:
+            asset = ("wingflight-lua-edgetx-" + version + ".zip" if snapshot["packageId"] == "lua-scripts"
+                     else f"wingflight-lua-ethos-suite-{version}-{snapshot['language']}.zip")
+            added.append(dict(snapshot, tag="release/" + version, version=version, channel="release",
+                              asset=asset, file=f"packages/{snapshot['packageId']}/{asset}"))
+            # Offered for download as the snapshot is (never fetched in these tests).
+            catalogue.urls[added[-1]["file"]] = "https://example.invalid/" + added[-1]["file"]
+    catalogue.releases = added + catalogue.releases
+    return catalogue
 
 
 def archive(files):
@@ -98,22 +113,21 @@ class NativeTests(unittest.TestCase):
         self.installer.install(local_release(package, "local.zip", data), data)
 
     def test_suite_preserves_pilot_files(self):
-        self.install("edgetx-suite", SUITE)
-        self.assertEqual(self.store.read("SCRIPTS/RFSUITE/core/lib/feature.lua"), b"new code")
-        self.assertEqual(self.store.read("SCRIPTS/RFSUITE/user/preferences.ini"), b"pilot settings")
-        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.user/preferences.ini"), b"old layout user")
-        self.assertEqual(self.store.read("SOUNDS/rf/custom.wav"), b"custom sound")
+        self.install("lua-scripts", SUITE)
+        self.assertEqual(self.store.read("SCRIPTS/WF/lib/feature.lua"), b"new code")
+        self.assertEqual(self.store.read("SCRIPTS/WF/settings.lua"), b"pilot settings")
+        self.assertEqual(self.store.read("SCRIPTS/FUNCTIONS/pilot.lua"), b"pilot function")
         self.assertEqual(self.store.read("MODELS/model.yml"), b"pilot model")
-        self.assertIsNone(self.store.kind("SCRIPTS/TOOLS/rfsuite.luac"))
-        self.assertIsNone(self.store.kind("SCRIPTS/TOOLS/rfsuite-core"))
+        self.assertIsNone(self.store.kind("SCRIPTS/TOOLS/wf.luac"))
+        self.assertIsNone(self.store.kind("SCRIPTS/WF/old.lua"))
         self.assertIsNone(self.installer.pending())
-        self.assertEqual(recognise(self.store)["packages"]["edgetx-suite"], ("1.0.0", "en"))
+        self.assertEqual(recognise(self.store)["packages"]["lua-scripts"], ("1.0.0", "all"))
 
     def test_lua_scripts_preserve_settings(self):
         self.install("lua-scripts", LUA)
-        self.assertEqual(self.store.read("SCRIPTS/WF/settings.lua"), b"rf2 settings")
+        self.assertEqual(self.store.read("SCRIPTS/WF/settings.lua"), b"pilot settings")
         self.assertIsNone(self.store.kind("SCRIPTS/WF/old.lua"))
-        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
+        self.assertEqual(self.store.read("SCRIPTS/TOOLS/wf.lua"), b"new entry")
 
     def test_ethos(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -128,37 +142,37 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(store.read("models/model.bin"), b"pilot model")
 
     def test_invalid_archive_refused_without_writes(self):
-        for bad in ("../MODELS/model.yml", "MODELS/model.yml", "SCRIPTS/RFSUITE/core/lib/FEATURE.lua"):
+        for bad in ("../MODELS/model.yml", "MODELS/model.yml", "SCRIPTS/WF/lib/FEATURE.lua"):
             with self.subTest(path=bad):
                 data = archive(dict(SUITE, **{bad: "bad"}))
                 with self.assertRaises(ValueError):
-                    self.installer.install(local_release("edgetx-suite", "local.zip", data), data)
+                    self.installer.install(local_release("lua-scripts", "local.zip", data), data)
                 self.assertIsNone(self.store.kind("WFUPDATE"))
-                self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
+                self.assertEqual(self.store.read("SCRIPTS/TOOLS/wf.lua"), b"old entry")
         data = archive(SUITE)
-        release = local_release("edgetx-suite", "local.zip", data)
+        release = local_release("lua-scripts", "local.zip", data)
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             self.installer.install(release, data + b"x")
 
     def test_stage_failure_then_resume(self):
         data = archive(SUITE)
-        release = local_release("edgetx-suite", "local.zip", data)
+        release = local_release("lua-scripts", "local.zip", data)
         self.store.fault = lambda path: path.startswith("WFUPDATE/staging/") and path.endswith("feature.lua")
         with self.assertRaisesRegex(OSError, "Injected"):
             self.installer.install(release, data)
         self.assertEqual(self.installer.pending()["phase"], "staging")
-        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
+        self.assertEqual(self.store.read("SCRIPTS/TOOLS/wf.lua"), b"old entry")
         self.store.fault = None
         with self.assertRaises(ValueError):
             self.installer.resume(data + b"x")
         self.installer.resume(data)
-        self.assertEqual(self.store.read("SCRIPTS/RFSUITE/core/lib/feature.lua"), b"new code")
+        self.assertEqual(self.store.read("SCRIPTS/WF/lib/feature.lua"), b"new code")
         self.assertIsNone(self.installer.pending())
 
     def test_apply_failure_resume_and_refuse_cancel(self):
         data = archive(SUITE)
-        release = local_release("edgetx-suite", "local.zip", data)
-        self.store.fault = lambda path: path == "SCRIPTS/RFSUITE/core/lib/feature.lua"
+        release = local_release("lua-scripts", "local.zip", data)
+        self.store.fault = lambda path: path == "SCRIPTS/WF/lib/feature.lua"
         with self.assertRaisesRegex(OSError, "Injected"):
             self.installer.install(release, data)
         self.assertEqual(self.installer.pending()["phase"], "applying")
@@ -166,7 +180,7 @@ class NativeTests(unittest.TestCase):
             self.installer.cancel()
         self.store.fault = None
         self.installer.resume()
-        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), SUITE["SCRIPTS/TOOLS/rfsuite.lua"].encode())
+        self.assertEqual(self.store.read("SCRIPTS/TOOLS/wf.lua"), SUITE["SCRIPTS/TOOLS/wf.lua"].encode())
 
     def test_capacity_failure_refuses_before_any_write(self):
         # The free space the system reports is what the check reads; a full card is simulated there.
@@ -176,36 +190,36 @@ class NativeTests(unittest.TestCase):
         full = shutil.disk_usage(self.root)._replace(free=0)
         with patch.object(core.shutil, "disk_usage", return_value=full):
             with self.assertRaisesRegex(ValueError, "Not enough free space"):
-                self.installer.install(local_release("edgetx-suite", "local.zip", data), data)
+                self.installer.install(local_release("lua-scripts", "local.zip", data), data)
         self.assertEqual(self.store.writes, [])
         self.assertIsNone(self.store.kind("WFUPDATE"))
-        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
+        self.assertEqual(self.store.read("SCRIPTS/TOOLS/wf.lua"), b"old entry")
 
     def test_foreign_state_refused(self):
         populate(self.root, {"WFUPDATE/foreign.txt": "keep"})
         with self.assertRaisesRegex(ValueError, "Unrecognised"):
-            self.install("edgetx-suite", SUITE)
+            self.install("lua-scripts", SUITE)
         self.assertEqual(self.store.read("WFUPDATE/foreign.txt"), b"keep")
 
     def assert_preflight_refuses(self, conflict):
         populate(self.root, {conflict: "pilot data"})
         data = archive(SUITE)
         with self.assertRaisesRegex(ValueError, "blocks"):
-            self.installer.install(local_release("edgetx-suite", "local.zip", data), data)
+            self.installer.install(local_release("lua-scripts", "local.zip", data), data)
         self.assertEqual(self.installer.pending()["phase"], "ready")
-        self.assertEqual(self.store.read("SCRIPTS/TOOLS/rfsuite.lua"), b"old entry")
+        self.assertEqual(self.store.read("SCRIPTS/TOOLS/wf.lua"), b"old entry")
         self.assertEqual(self.store.read(conflict), b"pilot data")
         self.installer.cancel()
         self.assertIsNone(self.store.kind("WFUPDATE"))
         self.assertEqual(self.store.read(conflict), b"pilot data")
 
     def test_preflight_refuses_file_where_directory_goes(self):
-        (self.root / "SOUNDS/rf/custom.wav").unlink()
-        (self.root / "SOUNDS/rf").rmdir()
-        self.assert_preflight_refuses("SOUNDS/rf")
+        (self.root / "SCRIPTS/FUNCTIONS/pilot.lua").unlink()
+        (self.root / "SCRIPTS/FUNCTIONS").rmdir()
+        self.assert_preflight_refuses("SCRIPTS/FUNCTIONS")
 
     def test_preflight_refuses_directory_where_file_goes(self):
-        self.assert_preflight_refuses("SOUNDS/rf/new.wav/pilot.txt")
+        self.assert_preflight_refuses("SCRIPTS/FUNCTIONS/wfbg.lua/pilot.txt")
 
     def test_orphan_scratch_folder_does_not_block(self):
         for orphan in ("WFUPDATE/native-writes/tmpabcd", "WFUPDATE/native-writes"):
@@ -221,7 +235,7 @@ class NativeTests(unittest.TestCase):
                     installer = Installer(self.catalogue.policies, store)
                     self.assertIsNone(installer.pending())
                     data = archive(SUITE)
-                    installer.install(local_release("edgetx-suite", "local.zip", data), data)
+                    installer.install(local_release("lua-scripts", "local.zip", data), data)
                     self.assertIsNone(store.kind("WFUPDATE"))
 
     def test_hosted_fallback_and_digest(self):
@@ -292,7 +306,9 @@ def smoke(catalogue_path, result):
     finally:
         root.destroy()
     catalog.refresh()
-    release = next(r for r in catalog.releases if r["packageId"] == "lua-scripts" and r["channel"] == "release")
+    # A release where there is one; Wingflight has published snapshots only so far.
+    scripts = [r for r in catalog.releases if r["packageId"] == "lua-scripts"]
+    release = next((r for r in scripts if r["channel"] == "release"), scripts[0])
     data = catalog.download(release)
     with tempfile.TemporaryDirectory() as directory:
         card = Path(directory)
@@ -300,10 +316,11 @@ def smoke(catalogue_path, result):
         store = CardStore(card)
         installer = Installer(catalog.policies, store)
         installer.install(release, data)
-        assert store.read("SCRIPTS/WF/settings.lua") == b"rf2 settings"
+        assert store.read("SCRIPTS/WF/settings.lua") == b"pilot settings"
         assert store.read("MODELS/model.yml") == b"pilot model"
         assert installer.pending() is None
-        assert recognise(store)["packages"]["lua-scripts"][0] != "unknown"
+        # Packages up to 0.0.46 name no version of their own (core.STALE_SCRIPTS_VERSION).
+        assert "lua-scripts" in recognise(store)["packages"]
     result.write_text(json.dumps(dict(metadata=len(catalog.releases), installed=release["asset"],
                                       source=catalog.source, checks="UI, direct HTTPS, archive, install, protected data, journal cleanup")),
                       encoding="utf-8")
@@ -324,7 +341,7 @@ def smoke_development(catalogue_path, result):
         app.store = CardStore(card)
         app.info = recognise(app.store)
         app.render()
-        targets = ["master", "RF-1.0.x"]
+        targets = ["master"]
         stage = "open"
         chosen = None
         dialog = None
@@ -364,7 +381,7 @@ def smoke_development(catalogue_path, result):
                         info = recognise(app.store)
                         if (chosen.commit[:12] not in info["packages"]["lua-scripts"][0]
                                 or Installer(catalog.policies, app.store).pending() is not None
-                                or app.store.read("SCRIPTS/WF/settings.lua") != b"rf2 settings"
+                                or app.store.read("SCRIPTS/WF/settings.lua") != b"pilot settings"
                                 or app.store.read("MODELS/model.yml") != b"pilot model"):
                             raise RuntimeError("Development UI installation verification failed.")
                         completed.append({"branch": targets.pop(0), "commit": chosen.commit})
@@ -379,11 +396,10 @@ def smoke_development(catalogue_path, result):
                  patch("tkinter.messagebox.showerror", side_effect=lambda title, message, **kwargs: errors.append(message)):
                 root.after(500, step)
                 root.mainloop()
-            if errors or len(completed) != 2:
-                raise RuntimeError("; ".join(errors) or "Both development installations did not complete.")
+            if errors or len(completed) != 1:
+                raise RuntimeError("; ".join(errors) or "The development installation did not complete.")
             assert app.store.read("SCRIPTS/WF/wf.lua") is not None
-            assert app.store.read("SCRIPTS/TOOLS/rf.lua") is not None
-            result.write_text(json.dumps({"installed": completed, "checks": "actual branch dialog, pinned HTTPS source download, build, install, legacy coexistence, protected data, journal cleanup"}), encoding="utf-8")
+            result.write_text(json.dumps({"installed": completed, "checks": "actual branch dialog, pinned HTTPS source download, build, install, protected data, journal cleanup"}), encoding="utf-8")
         finally:
             root.destroy()
 

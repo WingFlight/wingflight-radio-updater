@@ -19,18 +19,13 @@ FIELD_CARD = {
     "THEMES/EdgeTX/theme.yml": "theme", "CROSSFIRE/crsf.bin": "crsf", "EEPROM/eeprom.bin": "eeprom",
     "FIRMWARE/fw.bin": "fw", "BACKUP/backup.bin": "backup", "DOCS/readme.txt": "docs",
     "edgetx.sdcard.version": "v2.12", "fonts.txt": "fonts",
-    "SCRIPTS/TOOLS/rfsuite.lua": 'chunk = loadScript("/SCRIPTS/RFSUITE/core/main.lua")',
-    "SCRIPTS/TOOLS/wf.lua": "rf2 tool",
+    "SCRIPTS/TOOLS/wf.lua": "wf tool",
     **{f"SCRIPTS/TOOLS/other{i}.lua": "tool" for i in range(1, 7)},
-    "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 3\nM.PATCH = 1\n",
-    "SCRIPTS/RFSUITE/core/lib/system_locale.lua": 'local BAKED = "en"',
-    "SCRIPTS/RFSUITE/core/build.txt": "059fe7cd\n", "SCRIPTS/RFSUITE/core/main.lua": "main",
-    "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0"',
-    "SCRIPTS/FUNCTIONS/rfsbg.lua": "bg", "SCRIPTS/MIXES/mix.lua": "mix", "SCRIPTS/TELEMETRY/telem.lua": "telem",
+    "SCRIPTS/WF/wf.lua": 'luaVersion = "0.0.47"', "SCRIPTS/WF/tool.lua": "tool",
+    "SCRIPTS/FUNCTIONS/wfbg.lua": "bg", "SCRIPTS/MIXES/mix.lua": "mix", "SCRIPTS/TELEMETRY/telem.lua": "telem",
     "SCRIPTS/WIZARD/wizard.lua": "wizard",
-    "WIDGETS/rfsuite/app.lua": "widget", "WIDGETS/rfsuitesvc/app.lua": "service",
-    "TEMPLATES/5.Wingflight/Wingflight.yml": "template", "SOUNDS/rf/beep.wav": "beep",
-    "SOUNDS/rf/en/stat/alerts/esc.wav": "alert", "SOUNDS/en/system/hello.wav": "hello",
+    "WIDGETS/WfStats/main.lua": "widget", "WIDGETS/WfTool/main.lua": "widget",
+    "TEMPLATES/1.Wizard/wizard.yml": "template", "SOUNDS/en/system/hello.wav": "hello",
 }
 FIELD_ETHOS = {
     "sdcard.cpuid": "marker", "radio.bin": "radio",
@@ -72,10 +67,10 @@ class CardCalls(unittest.TestCase):
         store = self.card(FIELD_CARD)
         info = recognise(store)
         self.assertEqual((info["system"], info["board"], info["firmware"], info["storage"]), ("EdgeTX", "tx15", "2.12.6", None))
-        self.assertEqual(info["packages"], {"edgetx-suite": ("0.3.1", "en"), "lua-scripts": ("2.3.0", "all")})
-        # 0.1.5: 28 calls (17 lookups, 11 reads); now the root, SCRIPTS and SCRIPTS/TOOLS are listed
-        # and only files that are there are read.
-        self.assertEqual(store.calls, {"entries": 3, "read": 7})
+        self.assertEqual(info["packages"], {"lua-scripts": ("0.0.47", "all")})
+        # The root, SCRIPTS and SCRIPTS/TOOLS are listed and only files that are there are read
+        # (radio.yml, wf.lua; the build record is looked for inside SCRIPTS/WF).
+        self.assertEqual(store.calls, {"entries": 3, "read": 3})
         self.assertNotIn("kind", store.calls, "no name is looked up on its own: no Ethos marker, no layout as a file and a folder")
 
     def test_an_ethos_card_is_read_from_two_listings(self):
@@ -87,28 +82,24 @@ class CardCalls(unittest.TestCase):
         self.assertEqual(store.calls, {"entries": 2, "read": 2, "list": 1})
 
     def test_an_empty_version_file_is_not_an_unreadable_one(self):
-        store = self.card({**FIELD_CARD, "SCRIPTS/WF/wf.lua": "", "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"'})
-        self.assertEqual(recognise(store)["packages"]["lua-scripts"], ("2.2.0", "all"))
+        store = self.card({**FIELD_CARD, "SCRIPTS/WF/wf.lua": ""})
+        self.assertEqual(recognise(store)["packages"]["lua-scripts"], ("unknown", "all"))
+
+    def test_the_version_inherited_from_rotorflight_names_none(self):
+        # Packages up to 0.0.46 all carry luaVersion = "2.3.0" (core.STALE_SCRIPTS_VERSION).
+        store = self.card({**FIELD_CARD, "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0"'})
+        self.assertEqual(recognise(store)["packages"]["lua-scripts"], ("unknown", "all"))
 
     def test_what_describes_a_package_does_not_stop_the_recognition(self):
         """After it comes the search for an unfinished installation. A file that is there and cannot be
         read still says that the package is there; a folder of that name says nothing (test/card-calls.mjs)."""
-        older = {"SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"'}
-        without = {name: text for name, text in FIELD_CARD.items() if name != "SCRIPTS/WF/wf.lua"}
-        core, scripts, suite = "SCRIPTS/RFSUITE/core/", "lua-scripts", "edgetx-suite"
+        scripts, record = "lua-scripts", "SCRIPTS/WF/wingflight-build.json"
         for files, path, package, unreadable, folder in (
-                ({**FIELD_CARD, "SCRIPTS/WF/wf.lua": "rf2 = {}", "SCRIPTS/WF/ui.lua": "ui"}, "SCRIPTS/WF/ui.lua", scripts, ("unknown", "all"), ("unknown", "all")),
-                # Without an wf.lua only a ui.lua that names a version is an installed package.
-                ({**without, "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.0"'}, "SCRIPTS/WF/ui.lua", scripts, None, None),
                 (FIELD_CARD, "SCRIPTS/WF/wf.lua", scripts, ("unknown", "all"), None),
-                ({**FIELD_CARD, **older}, "SCRIPTS/WF/wf.lua", scripts, ("unknown", "all"), ("2.2.0", "all")),
-                (FIELD_CARD, core + "lib/version.lua", suite, ("unknown", "en"), None),
-                (FIELD_CARD, core + "lib/system_locale.lua", suite, ("0.3.1", None), ("0.3.1", None)),
-                ({**FIELD_CARD, core + "wingflight-build.json": "{}"}, core + "wingflight-build.json", suite, ("0.3.1", "en"), ("0.3.1", "en")),
-                (FIELD_CARD, "SCRIPTS/TOOLS/rfsuite.lua", suite, ("0.3.1", "en"), ("0.3.1", "en")),
+                ({**FIELD_CARD, record: "{}"}, record, scripts, ("0.0.47", "all"), ("0.0.47", "all")),
                 (FIELD_ETHOS, "scripts/wfsuite/main.lua", "ethos-suite", ("unknown", "en"), None)):
-            uncertain = {package} if path.endswith(("system_locale.lua", "wingflight-build.json")) else set()
-            with self.subTest(path, older="SCRIPTS/WF/ui.lua" in files):
+            uncertain = {package} if path.endswith("wingflight-build.json") else set()
+            with self.subTest(path):
                 store = self.card(files)
                 plain, lookup = store.read, store.kind
 
@@ -130,22 +121,6 @@ class CardCalls(unittest.TestCase):
                 info = recognise(store)
                 self.assertEqual((info["packages"].get(package), info["uncertain"]), (folder, set()), "a folder of that name")
 
-    def test_a_ui_lua_that_names_no_version_is_no_installed_package_without_an_rf2_lua(self):
-        store = self.card({**{name: text for name, text in FIELD_CARD.items() if name != "SCRIPTS/WF/wf.lua"}, "SCRIPTS/WF/ui.lua": "-- the pilot's own"})
-        self.assertNotIn("lua-scripts", recognise(store)["packages"])
-
-    def test_with_two_suites_an_entry_that_cannot_be_read_leaves_uncertain_which_one_runs(self):
-        store = self.card({**FIELD_CARD, "SCRIPTS/TOOLS/rfsuite-core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1\n"})
-        self.assertEqual(recognise(store)["uncertain"], set())
-        plain = store.read
-
-        def read(name):
-            if name == "SCRIPTS/TOOLS/rfsuite.lua":
-                raise OSError("not readable")
-            return plain(name)
-        with patch.object(store, "read", read):
-            self.assertEqual(recognise(store)["uncertain"], {"edgetx-suite"})
-
     def test_an_ethos_suite_whose_audio_folder_cannot_be_listed_has_an_uncertain_language(self):
         store = self.card(FIELD_ETHOS)
         plain = store.list
@@ -159,7 +134,7 @@ class CardCalls(unittest.TestCase):
         self.assertEqual((info["packages"], info["uncertain"]), ({"ethos-suite": ("2.3.0", None)}, {"ethos-suite"}))
 
     def test_an_ethos_suite_whose_audio_folder_is_a_file_names_no_language(self):
-        store = self.card({**{name: text for name, text in FIELD_ETHOS.items() if "rfsuite/audio" not in name}, "scripts/wfsuite/audio": "a file"})
+        store = self.card({**{name: text for name, text in FIELD_ETHOS.items() if "wfsuite/audio" not in name}, "scripts/wfsuite/audio": "a file"})
         self.assertEqual(recognise(store)["packages"], {"ethos-suite": ("2.3.0", None)})
 
     def test_before_an_installation_the_card_is_checked_once_and_only_for_its_system(self):
@@ -170,14 +145,8 @@ class CardCalls(unittest.TestCase):
             if phase == "Checking the card":
                 checks.append((done, dict(store.calls)))
         data = archive(PACKAGE)
-        Installer(Catalogue(CATALOGUE).policies, store, progress).install(local_release("edgetx-suite", "local.zip", data), data)
+        Installer(Catalogue(CATALOGUE).policies, store, progress).install(local_release("lua-scripts", "local.zip", data), data)
         self.assertEqual(checks, [(0, {}), (1, {"entries": 1, "read": 1})])
-
-    def test_older_layouts_are_still_read_where_the_listing_shows_them(self):
-        store = self.card(dict(FIELD_CARD, **{
-            "SCRIPTS/TOOLS/rfsuite.lua": 'loadScript("/SCRIPTS/TOOLS/rfsuite-core/main.lua")',
-            "SCRIPTS/TOOLS/rfsuite-core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1\n"}))
-        self.assertEqual(recognise(store)["packages"]["edgetx-suite"], ("0.2.1", None))
 
 
 class Cancel(unittest.TestCase):
@@ -188,7 +157,7 @@ class Cancel(unittest.TestCase):
         self.store = CardStore(self.root)
         self.policies = Catalogue(CATALOGUE).policies
         self.data = archive(PACKAGE)
-        self.release = local_release("edgetx-suite", "local.zip", self.data)
+        self.release = local_release("lua-scripts", "local.zip", self.data)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -272,7 +241,7 @@ class Cancel(unittest.TestCase):
         Installer(self.policies, self.store).resume()
         for path in CODE + [ENTRY]:
             self.assertEqual(self.store.read(path), PACKAGE[path].encode(), path)
-        self.assertEqual(self.store.read("SCRIPTS/RFSUITE/user/preferences.ini"), b"pilot settings")
+        self.assertEqual(self.store.read("SCRIPTS/WF/settings.lua"), b"pilot settings")
 
 
 if __name__ == "__main__":

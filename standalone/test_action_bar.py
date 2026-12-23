@@ -108,7 +108,7 @@ class ActionBar(unittest.TestCase):
         self.root.geometry("900x700")
         gate = threading.Event()
         self.app.worker(lambda: gate.wait(10), stop=threading.Event())
-        self.app.status.set("Staging package (7/2009) — " + "SCRIPTS/RFSUITE/core/app/pages/helicopter_setup/gfx/light/" * 4)
+        self.app.status.set("Staging package (7/2009) — " + "SCRIPTS/WF/app/pages/airplane_setup/gfx/light/" * 4)
         self.root.update()
         button, line = self.app.stop_button, self.app.stop_button.master
         self.assertTrue(button.winfo_ismapped())

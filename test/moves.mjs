@@ -2,22 +2,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { installPackage, resumeInstallation, cancelInstallation, pendingTransaction } from "../dist/app/transaction.js";
 import { setTraceSink } from "../dist/app/trace.js";
-import { MemoryCard, MovingCard, zipFiles, localRelease, suiteFiles, edgetxCard } from "./fixtures.mjs";
+import { MemoryCard, MovingCard, zipFiles, localRelease, luaFiles, edgetxCard } from "./fixtures.mjs";
 
 // Staged files are moved into place where the store can rename, files the card already holds are
 // left alone, and the temporary files are removed with progress; every interruption still resumes
 // or cancels as before. The other tests in test/central.mjs run on a card without move (copying).
-const files = { ...suiteFiles };
-for (let i = 0; i < 8; i++) files["SCRIPTS/RFSUITE/core/lib/module" + i + ".lua"] = "module " + i;
-const zip = zipFiles(files), release = localRelease("edgetx-suite", zip);
-const ENTRIES = ["SCRIPTS/TOOLS/rfsuite.lua", "SCRIPTS/FUNCTIONS/rfsbg.lua", "WIDGETS/rfsuite/main.lua"];
-const PROTECTED = "SCRIPTS/RFSUITE/user/preferences.ini";
+const files = { ...luaFiles };
+for (let i = 0; i < 8; i++) files["SCRIPTS/WF/MSP/module" + i + ".lua"] = "module " + i;
+const zip = zipFiles(files), release = localRelease("lua-scripts", zip);
+const ENTRIES = ["SCRIPTS/TOOLS/wf.lua", "SCRIPTS/FUNCTIONS/wfbg.lua", "WIDGETS/WfStats/main.lua", "WIDGETS/WfTool/main.lua"];
+const PROTECTED = "SCRIPTS/WF/settings.lua";
 const code = Object.keys(files).filter((path) => !ENTRIES.includes(path) && path !== PROTECTED);
 const STAGING = "WFUPDATE/staging/";
 
 async function assertInstalled(card) {
   for (const path of [...code, ...ENTRIES]) assert.equal(await card.text(path), files[path], path);
-  assert.equal(await card.text(PROTECTED), "new layout user data");
+  assert.equal(await card.text(PROTECTED), "pilot settings");
   assert.equal(await pendingTransaction(card), null);
   assert.equal(await card.kind("WFUPDATE"), null);
 }
@@ -394,7 +394,7 @@ test("a space check left behind by an interruption is removed before Resume writ
 });
 
 test("anything of the package on the card keeps the way through staging", async () => {
-  for (const path of [ENTRIES[0], ENTRIES[0] + "c", "SCRIPTS/RFSUITE/core/left.lua", "SCRIPTS/RFSUITE/core/lib/feature.lua/"]) {
+  for (const path of [ENTRIES[0], ENTRIES[0] + "c", "SCRIPTS/WF/left.lua", "SCRIPTS/WF/MSP/test.lua/"]) {
     const card = await emptyCard(MovingCard);
     // The last one: an empty folder named like a file of the package.
     if (path.endsWith("/")) { await card.put(path + "x", ""); await card.remove(path + "x"); card.operations = []; }

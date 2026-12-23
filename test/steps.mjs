@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { cancelInstallation, installPackage, pendingTransaction, resumeInstallation } from "../dist/app/transaction.js";
 import { isEntry, policyFor } from "../dist/app/policies.js";
 import { cardState, duration, endRun, endState, enterStep, grouped, observe, startRun } from "../dist/app/steps.js";
-import { edgetxCard, ethosCard, ethosFiles, localRelease, MovingCard, suiteFiles, zipFiles } from "./fixtures.mjs";
+import { edgetxCard, ethosCard, ethosFiles, localRelease, MovingCard, scriptsFiles, zipFiles } from "./fixtures.mjs";
 
 const shared = JSON.parse(await readFile(new URL("step-cases.json", import.meta.url), "utf8"));
 const marks = { open: "o", running: ">", done: "x", failed: "!", stopped: "-" };
@@ -28,7 +28,8 @@ test("the steps follow the reported events, the same in both apps", () => {
   for (const [value, expected] of shared.numbers) assert.equal(grouped(value, "."), expected);
 });
 
-const suite = zipFiles(suiteFiles), release = localRelease("edgetx-suite", suite);
+const suite = zipFiles(scriptsFiles), release = localRelease("lua-scripts", suite);
+const PILOT = "SCRIPTS/WF/settings.lua"; // the package's protected file: the pilot's on the card
 class FailingCard extends MovingCard {
   fails = null;
   async write(path, bytes) { if (this.fails?.(path)) throw new Error("card gone"); await super.write(path, bytes); }
@@ -37,7 +38,7 @@ const journalOn = async (card) => { const text = await card.text("WFUPDATE/trans
 
 /** Runs an action and holds every sentence about the card against the card as it is at that event. */
 async function watched(card, run, action) {
-  const entries = Object.keys(suiteFiles).filter((path) => path.startsWith("SCRIPTS/TOOLS/"));
+  const entries = Object.keys(scriptsFiles).filter((path) => path.startsWith("SCRIPTS/TOOLS/"));
   const before = await Promise.all(entries.map((path) => card.text(path)));
   const checks = [], seen = [];
   let summary = null, error = null;
@@ -58,7 +59,7 @@ async function watched(card, run, action) {
 
 test("what the display says about the card is true of the card", async () => {
   const card = await edgetxCard(FailingCard);
-  card.fails = (path) => path.startsWith("WFUPDATE/staging/SCRIPTS/RFSUITE/");
+  card.fails = (path) => path.startsWith("WFUPDATE/staging/SCRIPTS/WF/");
   let run = startRun("staged", { installed: true });
   const first = await watched(card, run, (listener) => installPackage(card, release, suite, listener));
   assert.match(String(first.error), /card gone/);
@@ -97,11 +98,11 @@ test("the summary counts what the installation did to the card", async () => {
     return found;
   }
   const card = await edgetxCard(MovingCard);
-  const names = Object.keys(suiteFiles).filter((path) => !path.includes("/user/")); // the pilot's files are left out
+  const names = Object.keys(scriptsFiles).filter((path) => path !== PILOT); // the pilot's files are left out
   // One file of the package is on the card unchanged, one in the same size with other contents.
-  const [same, other] = names.filter((path) => path.startsWith("SCRIPTS/RFSUITE/core/"));
-  await card.write(same, new TextEncoder().encode(suiteFiles[same]));
-  await card.write(other, new TextEncoder().encode("x".repeat(new TextEncoder().encode(suiteFiles[other]).length)));
+  const [same, other] = names.filter((path) => path.startsWith("SCRIPTS/WF/"));
+  await card.write(same, new TextEncoder().encode(scriptsFiles[same]));
+  await card.write(other, new TextEncoder().encode("x".repeat(new TextEncoder().encode(scriptsFiles[other]).length)));
   for (const again of [false, true]) {
     const before = await files(card);
     const { summary, error } = await watched(card, startRun("staged", { installed: true }), (listener) => installPackage(card, release, suite, listener));
@@ -112,12 +113,12 @@ test("the summary counts what the installation did to the card", async () => {
     assert.equal(removed, [...before.keys()].filter((path) => !after.has(path)).length, "removed");
     assert.equal(added + replaced + unchanged, summary.total);
     if (!again) assert(unchanged >= 1 && replaced >= 1);
-    else assert.equal(replaced, names.filter((path) => isEntry(policyFor("edgetx-suite"), path)).length, "only the entry files are written again");
+    else assert.equal(replaced, names.filter((path) => isEntry(policyFor("lua-scripts"), path)).length, "only the entry files are written again");
   }
 });
 
 test("a finished installation whose files no longer check out is not called in place", async () => {
-  const card = await edgetxCard(MovingCard), name = "SCRIPTS/RFSUITE/core/lib/feature.lua";
+  const card = await edgetxCard(MovingCard), name = "SCRIPTS/WF/MSP/feature.lua";
   card.fault = (op, path) => { if (op === "remove" && path.startsWith("WFUPDATE/staging/")) throw new Error("card gone"); };
   let run = startRun("staged", { installed: true });
   const first = await watched(card, run, (listener) => installPackage(card, release, suite, listener));
@@ -159,7 +160,7 @@ test("a removed file counts once, also an entry file inside a folder of the pack
 
 test("a Resume and a discard report no counts they do not know", async () => {
   const card = await edgetxCard(FailingCard);
-  card.fails = (path) => path.startsWith("WFUPDATE/staging/SCRIPTS/RFSUITE/");
+  card.fails = (path) => path.startsWith("WFUPDATE/staging/SCRIPTS/WF/");
   await installPackage(card, release, suite).catch(() => {});
   card.fails = null;
   const run = startRun("discard", { installed: true, journal: "staging" });
@@ -172,5 +173,5 @@ test("a Resume and a discard report no counts they do not know", async () => {
   card.fails = null;
   const { summary } = await watched(card, startRun("resume", { journal: "applying" }), (listener) => resumeInstallation(card, undefined, listener));
   assert.equal(summary.counts, undefined);
-  assert.equal(summary.total, Object.keys(suiteFiles).filter((path) => !path.includes("/user/")).length);
+  assert.equal(summary.total, Object.keys(scriptsFiles).filter((path) => path !== PILOT).length);
 });

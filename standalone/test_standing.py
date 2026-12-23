@@ -27,12 +27,13 @@ class StandingRow(unittest.TestCase):
         self.addCleanup(saved.stop)
         self.addCleanup(i18n.load, "en")
         i18n.load("en")
+        i18n.store_setting("systemTab", "Ethos")  # the rows of the Ethos suite, which has languages
         catalogue = Catalogue(catalogue_path())
-        first = next(row for row in catalogue.releases if row["packageId"] == "edgetx-suite")
+        first = next(row for row in catalogue.releases if row["packageId"] == "ethos-suite")
         rows = [("2.4.0-RC1", "candidate", "en"), ("2.3.0.1", "release", "en"), ("2.3.0", "release", "en"), ("2.3.0", "release", "de"),
                 ("2.2.0", "release", "en")]
         catalogue.releases = [dict(first, tag=f"release/{version}", version=version, channel=channel, language=language, published="2026-01-01T00:00:00Z",
-                                   file=f"packages/edgetx-suite/{version}_{language}.zip") for version, channel, language in rows]
+                                   file=f"packages/ethos-suite/{version}_{language}.zip") for version, channel, language in rows]
         self.app = App(self.root, catalogue, first=False)
         self.app.store = CardStore(self.settings.name)
 
@@ -43,10 +44,10 @@ class StandingRow(unittest.TestCase):
             self.root.destroy()
 
     def row(self):
-        return next(row for row in self.app.rows if row.policy["id"] == "edgetx-suite")
+        return next(row for row in self.app.rows if row.policy["id"] == "ethos-suite")
 
     def card(self, *installed):
-        self.app.info = {"system": "EdgeTX", "board": "", "firmware": "", "packages": {"edgetx-suite": installed} if installed else {}}
+        self.app.info = {"system": "Ethos", "board": "", "firmware": "", "packages": {"ethos-suite": installed} if installed else {}}
         self.row().forget()
         self.app.render()
 
@@ -74,14 +75,14 @@ class StandingRow(unittest.TestCase):
 
     def test_a_package_that_could_not_be_read_in_full_is_not_ticked(self):
         self.card("2.3.0.1", "en")
-        self.app.info["uncertain"] = {"edgetx-suite"}
+        self.app.info["uncertain"] = {"ethos-suite"}
         self.app.render()
         self.assertEqual(self.shown(), (t("packages.installed", version="2.3.0.1"), t("packages.noteUncertain"), "2.3.0.1", "en", False))
 
     def test_only_a_choice_by_hand_outlives_a_redraw(self):
         self.card("2.2.0", "en")
         self.app.catalog.releases = [row for row in self.app.catalog.releases if row["version"] != "2.3.0.1"] + [
-            dict(self.app.catalog.releases[0], tag="release/2.3.2", version="2.3.2", channel="release", file="packages/edgetx-suite/2.3.2_en.zip")]
+            dict(self.app.catalog.releases[0], tag="release/2.3.2", version="2.3.2", channel="release", file="packages/ethos-suite/2.3.2_en.zip")]
         self.app.render()
         self.assertEqual(self.shown()[2], "2.3.2", "a catalogue read again brings its newest version")
         self.row().versions.set("2.3.0")
@@ -126,8 +127,8 @@ class StandingRow(unittest.TestCase):
 
     def test_a_development_build_that_was_only_shown_gives_way_to_a_release(self):
         releases, self.app.catalog.releases = self.app.catalog.releases, []
-        self.app.language_lists = {("edgetx-suite", "a" * 40): ("en",)}  # nothing is looked up
-        self.app.development = {"edgetx-suite": [(Branch("master", "a" * 40), None)]}
+        self.app.language_lists = {("ethos-suite", "a" * 40): ("en",)}  # nothing is looked up
+        self.app.development = {"ethos-suite": [(Branch("master", "a" * 40), None)]}
         self.include_test(True)
         self.card("2.3.0", "en")
         self.app.catalog.releases = releases
@@ -141,47 +142,47 @@ class StandingRow(unittest.TestCase):
     def test_a_tick_does_not_pass_to_another_development_build_or_language(self):
         self.app.catalog.releases = []
         master, other = (Branch("master", "a" * 40), None), (Branch("other", "b" * 40), None)
-        self.app.development = {"edgetx-suite": [master]}
-        languages = self.app.language_lists = {("edgetx-suite", "a" * 40): ("en", "de"), ("edgetx-suite", "b" * 40): ("en",)}
+        self.app.development = {"ethos-suite": [master]}
+        languages = self.app.language_lists = {("ethos-suite", "a" * 40): ("en", "de"), ("ethos-suite", "b" * 40): ("en",)}
         self.include_test(True)
         self.card("2.3.0", "de")
         self.row().check.invoke()
         self.app.render()
         self.assertTrue(self.row().checked.get(), "ticked by the pilot it stays")
-        self.app.development = {"edgetx-suite": [other]}
+        self.app.development = {"ethos-suite": [other]}
         self.app.render()
         self.assertFalse(self.row().checked.get(), "another branch")
-        self.app.development = {"edgetx-suite": [master]}
+        self.app.development = {"ethos-suite": [master]}
         self.card("2.3.0", "de")
         self.choose(next(iter(self.row().development)))
         self.assertEqual((self.row().languages.get(), self.row().checked.get()), ("de", True))
-        languages[("edgetx-suite", "a" * 40)] = ("en",)
+        languages[("ethos-suite", "a" * 40)] = ("en",)
         self.app.render()
         self.assertEqual((self.row().languages.get(), self.row().checked.get()), ("en", False), "another language")
 
     def test_a_tick_does_not_pass_to_a_language_that_arrives_later(self):
-        self.app.development = {"edgetx-suite": [(Branch("master", "a" * 40), None)]}
-        self.app.language_lists = {("edgetx-suite", "a" * 40): None}
+        self.app.development = {"ethos-suite": [(Branch("master", "a" * 40), None)]}
+        self.app.language_lists = {("ethos-suite", "a" * 40): None}
         self.include_test(True)
         self.card("2.3.0", "de")
         self.choose(next(iter(self.row().development)))
         self.assertTrue(self.row().checked.get())
-        self.app.language_lists[("edgetx-suite", "a" * 40)] = ("en",)
+        self.app.language_lists[("ethos-suite", "a" * 40)] = ("en",)
         self.row().change_version()
         self.assertEqual((self.row().languages.get(), self.row().checked.get()), ("en", False), "the card is in German")
-        self.app.language_lists[("edgetx-suite", "a" * 40)] = ("en", "de")
+        self.app.language_lists[("ethos-suite", "a" * 40)] = ("en", "de")
         self.app.render()
         self.assertEqual(self.row().languages.get(), "de", "a language that was only shown is no choice")
 
     def test_a_tick_for_a_build_does_not_pass_to_another_one_without_the_package_on_the_card(self):
         self.app.catalog.releases = []
-        self.app.language_lists = {("edgetx-suite", "a" * 40): ("en",), ("edgetx-suite", "b" * 40): ("en",)}
-        self.app.development = {"edgetx-suite": [(Branch("master", "a" * 40), None)]}
+        self.app.language_lists = {("ethos-suite", "a" * 40): ("en",), ("ethos-suite", "b" * 40): ("en",)}
+        self.app.development = {"ethos-suite": [(Branch("master", "a" * 40), None)]}
         self.include_test(True)
         self.card()
         self.choose(next(iter(self.row().development)))
         self.assertTrue(self.row().checked.get())
-        self.app.development = {"edgetx-suite": [(Branch("other", "b" * 40), None)]}
+        self.app.development = {"ethos-suite": [(Branch("other", "b" * 40), None)]}
         self.app.render()
         self.assertFalse(self.row().checked.get())
 
@@ -196,20 +197,20 @@ class StandingRow(unittest.TestCase):
         self.assertEqual(self.shown()[3:], ("en", False))
 
     def test_a_tick_stays_while_the_languages_of_a_build_are_looked_up(self):
-        self.app.development = {"edgetx-suite": [(Branch("master", "a" * 40), None)]}
-        self.app.language_lists = {("edgetx-suite", "a" * 40): None}
+        self.app.development = {"ethos-suite": [(Branch("master", "a" * 40), None)]}
+        self.app.language_lists = {("ethos-suite", "a" * 40): None}
         self.include_test(True)
         self.card("2.3.0", "de")
         self.choose(next(iter(self.row().development)))
-        self.app.language_lists[("edgetx-suite", "a" * 40)] = ("en", "de")
+        self.app.language_lists[("ethos-suite", "a" * 40)] = ("en", "de")
         self.row().change_version()  # what the window does when they arrive
         self.app.render()
         self.assertEqual((self.row().languages.get(), self.row().checked.get()), ("de", True))
 
     def test_a_development_build_never_replaces_an_installed_version_by_itself(self):
         self.app.catalog.releases = []
-        self.app.language_lists = {("edgetx-suite", "a" * 40): ("en",)}  # nothing is looked up
-        self.app.development = {"edgetx-suite": [(Branch("master", "a" * 40), None)]}
+        self.app.language_lists = {("ethos-suite", "a" * 40): ("en",)}  # nothing is looked up
+        self.app.development = {"ethos-suite": [(Branch("master", "a" * 40), None)]}
         self.app.include_test.set(True)
         self.card("2.3.0", "en")
         self.assertEqual(list(self.row().development), [self.row().versions.get()], "nothing else is offered")

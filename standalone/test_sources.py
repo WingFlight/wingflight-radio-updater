@@ -11,12 +11,12 @@ SHA = lambda n: f"{n:040x}"
 
 class Sources(unittest.TestCase):
     def test_pull_requests_are_pinned_and_forks_marked(self):
-        repo = development.repository("edgetx-suite")
+        repo = development.repository("lua-scripts")
         rows = [{"number": 7, "title": "A fix\nwith a second line", "head": {"sha": SHA(7), "repo": {"full_name": "someone/fork"}}},
                 {"number": 6, "title": "Inside", "head": {"sha": SHA(6), "repo": {"full_name": repo}}},
                 {"number": 5, "title": "Gone", "head": {"sha": SHA(5), "repo": None}}]
         with patch.object(development, "fetch", lambda url, limit: json.dumps(rows).encode()):
-            pulls = discover_pulls("edgetx-suite")
+            pulls = discover_pulls("lua-scripts")
         self.assertEqual([p.commit for p in pulls], [SHA(7), SHA(6), SHA(5)])
         self.assertEqual([p.fork for p in pulls], [True, False, True])
         self.assertTrue(all(p.kind == "pull" for p in pulls))
@@ -29,7 +29,7 @@ class Sources(unittest.TestCase):
             seen.append(url)
             return json.dumps(rows).encode()
         with patch.object(development, "fetch", fake):
-            commits = discover_commits("edgetx-suite", Branch("master", SHA(99), True))
+            commits = discover_commits("lua-scripts", Branch("master", SHA(99), True))
         self.assertEqual(len(commits), 20)
         self.assertIn("sha=" + SHA(99), seen[0])
         self.assertEqual(commits[0].name, "master@" + SHA(1)[:7])

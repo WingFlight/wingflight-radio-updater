@@ -39,35 +39,9 @@ PHASES = ("staging", "ready", "applying", "complete")
 TAG = re.compile(r"(release|snapshot)/([0-9][0-9A-Za-z.-]{0,80})")
 HASH = re.compile(r"[0-9a-f]{64}")
 LANGUAGE = re.compile(r"(?:all|[a-z]{2}(?:-[a-z]{2})?)")
-POLICY_KEYS = ("edgetx-suite", "lua-scripts", "ethos-suite")
+POLICY_KEYS = ("lua-scripts", "ethos-suite")
 VERSION = re.compile(r"[0-9][0-9A-Za-z.-]{0,80}")
 UNKNOWN_VERSION = "unknown"  # recorded for a local ZIP whose own files name no version
-CORE_LAYOUTS = ("SCRIPTS/RFSUITE/core", "SCRIPTS/TOOLS/rfsuite-core", "SCRIPTS/TOOLS/rfsuite")
-# The EdgeTX a card's radio runs, held against what RFSuite for EdgeTX needs: below "floor" the suite
-# does not run, below "recommended" a newer EdgeTX is advised. The same numbers as the web page's
-# (src/policies.ts edgetxAdvice); they change with an updater release. The Lua Scripts have none.
-EDGETX_ADVICE = {"packageId": "edgetx-suite", "floor": "2.11.0", "recommended": "2.12.6"}
-_EDGETX_RELEASE = re.compile(r"(\d+)\.(\d+)\.(\d+)", re.ASCII)
-
-
-def _edgetx_version(text):
-    """A release version as EdgeTX writes it to RADIO/radio.yml; a nightly, a release candidate or a
-    custom build is not compared and gets no advice (the web page's edgetxVersion)."""
-    match = _EDGETX_RELEASE.fullmatch(text or "")
-    return tuple(int(part) for part in match.groups()) if match else None
-
-
-def edgetx_level(firmware):
-    """The advice for a card's EdgeTX: unsupported below the floor, older below the recommended
-    EdgeTX, else None (the web page's edgetxLevel)."""
-    found = _edgetx_version(firmware)
-    if found is None:
-        return None
-    if found < _edgetx_version(EDGETX_ADVICE["floor"]):
-        return "unsupported"
-    return "older" if found < _edgetx_version(EDGETX_ADVICE["recommended"]) else None
-
-
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -121,7 +95,7 @@ def entry_file(policy, path):
 
 def permitted(policy, path):
     return not protected(policy, path) and (
-        entry_file(policy, path) or any(path.lower() == owned.lower() for owned in policy.get("mergeFiles", [])) or any(
+        entry_file(policy, path) or any(
             path.lower() != tree.lower() and within(path, tree)
             for tree in policy["replaceTrees"] + policy["mergeTrees"]))
 
@@ -135,12 +109,6 @@ def validate_package_paths(policy, paths):
     for required in policy["requiredFiles"]:
         if required.lower() not in names:
             raise ValueError(f"Package lacks {required}")
-    if policy["id"] == "edgetx-suite":
-        layouts = policy["replaceTrees"][:3]
-        active = [tree for tree in layouts if (tree + "/lib/version.lua").lower() in names]
-        if len(active) != 1 or any(within(path, tree) for tree in layouts
-                                   if tree not in active for path in paths):
-            raise ValueError("Suite archive must contain exactly one recognised core layout.")
 
 
 # What a package row offers and preselects: the same rule as src/selection.ts, checked
@@ -342,12 +310,7 @@ def match_asset(package, tag, asset):
     if package == "lua-scripts":
         prefix = "wingflight-lua-edgetx-" + ("snapshot-" if tag.startswith("snapshot/") else "")
         return (version, "all") if asset == prefix + version + ".zip" else None
-    if package == "edgetx-suite":
-        prefix = f"rfsuite-radio-install-v{version}_"
-    elif asset.startswith("wingflight-lua-ethos-suite-lite-"):
-        prefix = f"wingflight-lua-ethos-suite-lite-{version}-"
-    else:
-        prefix = f"wingflight-lua-ethos-suite-{version}-"
+    prefix = f"wingflight-lua-ethos-suite-{version}-"
     if asset.startswith(prefix) and asset.endswith(".zip"):
         language = asset[len(prefix):-4]
         if re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?", language):
@@ -360,8 +323,7 @@ def integer(value, lowest, highest):
 
 
 DEVELOPMENT_LAYOUTS = {
-    "edgetx-suite": ("edgetx-suite",),
-    "lua-scripts": ("rf1", "rf2-legacy", "rf2"),
+    "lua-scripts": ("wf",),
     "ethos-suite": ("ethos-legacy", "ethos-source"),
 }
 DEVELOPMENT_BUILDER = "rf-development-1"
@@ -398,17 +360,6 @@ def policy_for_release(policies, release):
         return policy
     if metadata["repository"] != policy["repository"]:
         raise ValueError("Development repository differs from the reviewed policy.")
-    if metadata["layout"] == "rf1":
-        # RF 1.x predates RF2. Its legacy namespace is independent of the current
-        # Lua Scripts installation, and its sound merge is four exact filenames.
-        return dict(policy, replaceTrees=["SCRIPTS/RF"], mergeTrees=[],
-                    entryFiles=["SCRIPTS/TOOLS/rf.lua", "SCRIPTS/FUNCTIONS/rfbkgd.lua",
-                                "SCRIPTS/FUNCTIONS/rfpids.lua"],
-                    protectedPaths=["SCRIPTS/RF/settings.lua"],
-                    requiredFiles=["SCRIPTS/TOOLS/rf.lua", "SCRIPTS/RF/ui.lua"],
-                    mergeFiles=["SOUNDS/en/d.wav", "SOUNDS/en/dsetpt.wav", "SOUNDS/en/i.wav", "SOUNDS/en/p.wav"])
-    if metadata["layout"] == "rf2-legacy":
-        return dict(policy, requiredFiles=["SCRIPTS/TOOLS/wf.lua", "SCRIPTS/WF/ui.lua"])
     return policy
 
 def release_metadata(row):
@@ -728,15 +679,21 @@ def official_release(releases, data):
     return next((r for r in releases if r["sha256"] == digest and r["size"] == len(data)), None)
 
 
+# The Ethos package keys a manifest may carry: Wingflight builds up to 0.0.46 were written with
+# RFSuite's key (wingflight-lua-ethos-suite#347 corrects it).
+ETHOS_KEYS = ("org.wingflight.ethos-suite", "org.rotorflight.ethos-suite")
+ETHOS_FOLDER = "wfsuite"
+
+
 def find_ethos_root(names):
-    """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", rfsuite/ or
+    """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", wfsuite/ or
     scripts/wfsuite/; None when there is none or more than one."""
-    roots = [root for root in ("", "rfsuite/", "scripts/wfsuite/") if root + "main.lua" in names]
+    roots = [root for root in ("", "wfsuite/", "scripts/wfsuite/") if root + "main.lua" in names]
     return roots[0] if len(roots) == 1 else None
 
 
 def ethos_root(names):
-    """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", rfsuite/ or scripts/wfsuite/."""
+    """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", wfsuite/ or scripts/wfsuite/."""
     root = find_ethos_root(names)
     if root is None:
         raise ValueError("Ethos ZIP must contain a single recognised package root.")
@@ -774,11 +731,8 @@ def package_version(package, data):
                     return None
                 return archive.read(item).decode("utf-8", errors="replace")
 
-            if package == "edgetx-suite":
-                layouts = [layout for layout in CORE_LAYOUTS if (layout + "/lib/version.lua").lower() in entries]
-                found = suite_version(text(layouts[0] + "/lib/version.lua")) if len(layouts) == 1 else None
-            elif package == "lua-scripts":
-                found = scripts_version(text("SCRIPTS/WF/wf.lua"), text("SCRIPTS/WF/ui.lua"))
+            if package == "lua-scripts":
+                found = scripts_version(text("SCRIPTS/WF/wf.lua"))
             else:
                 found = ethos_version(text(ethos_root(set(entries)) + "main.lua"))
     except (zipfile.BadZipFile, zlib.error, ValueError, OSError, RuntimeError, NotImplementedError):
@@ -813,14 +767,20 @@ def prepare(policy, release, data):
         prefix = ""
         if policy["id"] == "ethos-suite":
             prefix = ethos_root({name.lower() for name, _ in files})
+            # A manifest sits in the package root (files "**"), or, in the published Wingflight
+            # ZIPs, at the ZIP root beside wfsuite/ (files "wfsuite/**"); the latter is not installed.
+            outer = "ethos_lua_manifest.json" if prefix == ETHOS_FOLDER + "/" else None
             for name, item in files:
-                if not name.lower().startswith(prefix):
-                    raise ValueError("Files outside the Ethos package root.")
-                if name.lower() == prefix + "ethos_lua_manifest.json":
+                lower = name.lower()
+                if lower == outer or lower == prefix + "ethos_lua_manifest.json":
                     manifest = json.loads(archive.read(item))
-                    if (manifest.get("manifestVersion") != 1 or manifest.get("key") != "org.wingflight.ethos-suite"
-                            or manifest.get("folder") != "rfsuite" or manifest.get("files") != ["**"]):
+                    pattern = [ETHOS_FOLDER + "/**"] if lower == outer else ["**"]
+                    if (manifest.get("manifestVersion") != 1 or manifest.get("key") not in ETHOS_KEYS
+                            or manifest.get("folder") != ETHOS_FOLDER or manifest.get("files") != pattern):
                         raise ValueError("Unsupported Ethos package manifest.")
+                elif not lower.startswith(prefix):
+                    raise ValueError("Files outside the Ethos package root.")
+            files = [(name, item) for name, item in files if name.lower() != outer]
         selected, protected_count = [], 0
         for name, item in files:
             path = "scripts/wfsuite/" + name[len(prefix):] if policy["id"] == "ethos-suite" else name
@@ -1135,15 +1095,15 @@ def _value(text, pattern):
 
 
 # The version a package names in its own files, read the same way from a card and from a ZIP.
-def suite_version(version_lua):
-    """RFSuite for EdgeTX: <layout>/lib/version.lua (M.MAJOR, M.MINOR, M.PATCH)."""
-    parts = [_value(version_lua, rf"M\.{k}\s*=\s*(\d+)") for k in ("MAJOR", "MINOR", "PATCH")]
-    return ".".join(parts) if all(parts) else None
+# Wingflight Lua Scripts up to 0.0.46 kept the luaVersion inherited from Rotorflight, 2.3.0,
+# whatever their own version (wingflight-lua-edgetx#46 writes the real one): it names none.
+STALE_SCRIPTS_VERSION = "2.3.0"
 
 
-def scripts_version(rf2_lua, ui_lua=None):
-    """Wingflight Lua Scripts: SCRIPTS/WF/wf.lua (luaVersion), older ones SCRIPTS/WF/ui.lua (LUA_VERSION)."""
-    return _value(rf2_lua, r'luaVersion\s*=\s*"([^"]+)"') or _value(ui_lua, r'LUA_VERSION\s*=\s*"([^"]+)"')
+def scripts_version(wf_lua):
+    """Wingflight Lua Scripts: SCRIPTS/WF/wf.lua (luaVersion)."""
+    found = _value(wf_lua, r'luaVersion\s*=\s*"([^"]+)"')
+    return None if found == STALE_SCRIPTS_VERSION else found
 
 
 def ethos_version(main_lua):
@@ -1291,42 +1251,20 @@ def recognise(store, stop=None):
     card = CardView(store, stop)
     result = _identify(card)
     system = result["system"]
-    value = _value
     packages = result["packages"]
     # Packages of which something could not be read (the language, the build, which of two layouts runs):
     # they are not compared and not ticked by themselves.
     uncertain = result["uncertain"] = set()
-    candidates, unread = [], set()
     if system == "EdgeTX":
-        # SCRIPTS and SCRIPTS/TOOLS are listed once: they say which of the layouts, the entry and the
-        # Lua Scripts are there at all, so none of them is looked up on its own.
+        # SCRIPTS and SCRIPTS/TOOLS are listed once: they say whether the Lua Scripts are there at
+        # all, so none of their names is looked up on its own.
         card.list("SCRIPTS")
         card.list("SCRIPTS/TOOLS")
-        entry = card.evidence("SCRIPTS/TOOLS/rfsuite.lua") or ""
-        for layout in CORE_LAYOUTS:
-            # Older layouts are still read where they are there: the entry may start one of them.
-            if card.known(layout) in (None, "file"):
-                continue
-            info = card.evidence(layout + "/lib/version.lua")
-            if info is not None:
-                locale = card.evidence(layout + "/lib/system_locale.lua")
-                candidates.append((layout, suite_version(info) or "unknown", value(locale, r'local BAKED\s*=\s*"([\w-]+)"')))
-                if locale == UNREADABLE:
-                    unread.add(layout)
-        if candidates:
-            selected = next((row for row in candidates if row[0].lower() in entry.lower()), candidates[0])
-            packages["edgetx-suite"] = selected[1:]
-            if selected[0] in unread or (entry == UNREADABLE and len(candidates) > 1):
-                uncertain.add("edgetx-suite")
-        rf2 = card.kind("SCRIPTS/WF") == "directory"
-        scripts_text = card.evidence("SCRIPTS/WF/wf.lua") if rf2 else None
-        # Only a card whose wf.lua names no version is asked for the older file; not one whose wf.lua cannot be read.
-        legacy_text = card.evidence("SCRIPTS/WF/ui.lua") if rf2 and scripts_text != UNREADABLE and not scripts_version(scripts_text) else None
-        # An wf.lua is the package's; a ui.lua alone only if it names the package's version.
-        if scripts_text is not None or scripts_version(None, legacy_text):
-            packages["lua-scripts"] = (scripts_version(scripts_text, legacy_text) or "unknown", "all")
-        elif card.kind("SCRIPTS/TOOLS/rf.lua") == "file":
-            packages["lua-scripts"] = ("RF 1.x", "all")
+        folder = card.kind("SCRIPTS/WF") == "directory"
+        scripts_text = card.evidence("SCRIPTS/WF/wf.lua") if folder else None
+        # A wf.lua is the package's.
+        if scripts_text is not None:
+            packages["lua-scripts"] = (scripts_version(scripts_text) or "unknown", "all")
     if system == "Ethos":
         card.list("scripts")
         main = card.evidence("scripts/wfsuite/main.lua")
@@ -1341,8 +1279,7 @@ def recognise(store, stop=None):
     # Development provenance is written inside the package's owned directory.
     # Only recognised build records may override the displayed installed label.
     roots = {
-        "edgetx-suite": [selected[0]] if system == "EdgeTX" and candidates else [],
-        "lua-scripts": ["SCRIPTS/WF", "SCRIPTS/RF"] if system == "EdgeTX" else [],
+        "lua-scripts": ["SCRIPTS/WF"] if system == "EdgeTX" else [],
         "ethos-suite": ["scripts/wfsuite"] if system == "Ethos" else [],
     }
     for package, directories in roots.items():

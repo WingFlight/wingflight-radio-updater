@@ -9,7 +9,7 @@ from unittest.mock import patch
 import i18n
 from app import App, catalogue_path
 from core import CardStore, Catalogue, recognise
-from self_test import EDGE_CARD, populate
+from self_test import EDGE_CARD, populate, with_releases
 
 
 class AppState(unittest.TestCase):
@@ -26,7 +26,7 @@ class AppState(unittest.TestCase):
         i18n.load("en")
         self.card = tempfile.TemporaryDirectory()
         populate(Path(self.card.name), EDGE_CARD)
-        self.app = App(self.root, Catalogue(catalogue_path()))
+        self.app = App(self.root, with_releases(Catalogue(catalogue_path())))
         self.app.store = CardStore(self.card.name)
         self.app.info = recognise(self.app.store)
         self.app.render()

@@ -14,7 +14,8 @@ from core import CardStore, Catalogue, Installer, local_release, recognise
 from self_test import CATALOGUE, EDGE_CARD, ETHOS, ETHOS_CARD, SUITE, archive, populate
 from steps import Run, duration, end_state, grouped
 
-FILES = sum("/user/" not in path for path in SUITE)  # the pilot's own files are left out of a package
+FILES = sum(path != "SCRIPTS/WF/settings.lua" for path in SUITE)  # the pilot's settings are left out of a package
+ENTRIES = 2  # SCRIPTS/TOOLS/wf.lua and SCRIPTS/FUNCTIONS/wfbg.lua, written again on every installation
 MARKS = {"open": "o", "running": ">", "done": "x", "failed": "!", "stopped": "-"}
 
 
@@ -54,14 +55,14 @@ class OnTheCard(unittest.TestCase):
         populate(self.root, EDGE_CARD)
         self.policies = Catalogue(CATALOGUE).policies
         self.data = archive(SUITE)
-        self.release = local_release("edgetx-suite", "x.zip", self.data)
+        self.release = local_release("lua-scripts", "x.zip", self.data)
 
     def files(self):
         return {path.relative_to(self.root).as_posix(): path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
 
     def watched(self, run, action, broken=None):
         """Runs an action and holds every sentence about the card against the card at that event."""
-        entry = self.root / "SCRIPTS/TOOLS/rfsuite.lua"
+        entry = self.root / "SCRIPTS/TOOLS/wf.lua"
         before, states, store = entry.read_bytes() if entry.exists() else None, [], CardStore(self.root)
         write = store.write
 
@@ -93,7 +94,7 @@ class OnTheCard(unittest.TestCase):
 
     def test_what_the_display_says_about_the_card_is_true_of_the_card(self):
         run = Run("staged", installed=True)
-        _, states, error = self.watched(run, lambda i: i.install(self.release, self.data), lambda path: path.startswith("WFUPDATE/staging/SCRIPTS/RFSUITE"))
+        _, states, error = self.watched(run, lambda i: i.install(self.release, self.data), lambda path: path.startswith("WFUPDATE/staging/SCRIPTS/WF"))
         self.assertIsNotNone(error)
         self.assertEqual(states, ["untouched", "oldWorks"])
         run = Run("resume", installed=True, journal="staging")
@@ -111,7 +112,7 @@ class OnTheCard(unittest.TestCase):
         self.assertEqual(installer.total, FILES)
 
     def test_the_summary_counts_what_the_installation_did_to_the_card(self):
-        (self.root / "SCRIPTS/TOOLS/rfsuite.luac").write_bytes(b"old bytecode")
+        (self.root / "SCRIPTS/TOOLS/wf.luac").write_bytes(b"old bytecode")
         for again in (False, True):
             before = self.files()
             installer, _, error = self.watched(Run("staged", installed=True), lambda i: i.install(self.release, self.data))
@@ -121,7 +122,7 @@ class OnTheCard(unittest.TestCase):
             self.assertEqual(counts["removed"], len(before.keys() - after.keys()))
             self.assertEqual(counts["added"] + counts["replaced"] + counts["unchanged"], FILES)
             if again:
-                self.assertEqual((counts["replaced"], counts["unchanged"]), (1, FILES - 1), "only the entry file is written again")
+                self.assertEqual((counts["replaced"], counts["unchanged"]), (ENTRIES, FILES - ENTRIES), "only the entry files are written again")
 
     def test_a_finished_installation_whose_files_no_longer_check_out_is_not_called_in_place(self):
         run = Run("staged", installed=True)
@@ -131,7 +132,7 @@ class OnTheCard(unittest.TestCase):
         journal = self.root / "WFUPDATE/transaction.json"
         self.assertEqual(json.loads(journal.read_text(encoding="utf-8"))["phase"], "complete")
         self.assertEqual(end_state("complete", True, True, run.checked), "end.finished", "checked by this run")
-        name = next(path for path in SUITE if path.startswith("SCRIPTS/RFSUITE/core/"))
+        name = next(path for path in SUITE if path.startswith("SCRIPTS/WF/lib/"))
         (self.root / name).write_bytes(b"damaged")
         run, seen = Run("resume", installed=True, journal="complete"), []
         installer = Installer(self.policies, CardStore(self.root), lambda phase, done, total, _detail: (run.observe(phase, done, total, "complete"), seen.append(run.card_state())))
@@ -156,12 +157,12 @@ class OnTheCard(unittest.TestCase):
 
     def test_a_file_replaced_after_the_check_counts_as_replaced(self):
         self.watched(Run("staged"), lambda i: i.install(self.release, self.data))
-        name = next(path for path in SUITE if path.startswith("SCRIPTS/RFSUITE/core/"))
+        name = next(path for path in SUITE if path.startswith("SCRIPTS/WF/lib/"))
         path = self.root / name
         path.write_bytes(b"x" * path.stat().st_size)
         installer, _, error = self.watched(Run("staged", installed=True), lambda i: i.install(self.release, self.data))
         self.assertIsNone(error)
-        self.assertEqual((installer.counts["replaced"], installer.counts["unchanged"]), (2, FILES - 2))
+        self.assertEqual((installer.counts["replaced"], installer.counts["unchanged"]), (ENTRIES + 1, FILES - ENTRIES - 1))
 
 
 class Window(unittest.TestCase):
@@ -184,7 +185,7 @@ class Window(unittest.TestCase):
         self.app.info = recognise(self.app.store)
         self.app.render()
         self.data = archive(SUITE)
-        self.release = local_release("edgetx-suite", "x.zip", self.data)
+        self.release = local_release("lua-scripts", "x.zip", self.data)
 
     def tearDown(self):
         if hasattr(self, "root"):
@@ -257,7 +258,7 @@ class Window(unittest.TestCase):
         self.root.update()
 
         def broken(installer, *_):
-            raise OSError(22, "The device is not ready", "WFUPDATE/staging/SCRIPTS/RFSUITE/core/widgets/dashboard/roll_icons/dark/" + "flight_tuning_" * 5 + "icon.png")
+            raise OSError(22, "The device is not ready", "WFUPDATE/staging/SCRIPTS/WF/widgets/dashboard/roll_icons/dark/" + "flight_tuning_" * 5 + "icon.png")
         with patch.object(Installer, "verify_code", broken):
             self.install()
             self.wait(lambda: not self.app.busy)
@@ -308,7 +309,7 @@ class Window(unittest.TestCase):
         self.assertEqual(self.errors, [])
         self.assertIsNone(self.app.view.run)
         self.assertTrue(self.app.progress.winfo_manager(), "the plain status line is back")
-        self.assertIn("edgetx-suite", self.app.info["packages"])
+        self.assertIn("lua-scripts", self.app.info["packages"])
         self.assertIsNone(self.app.pending)
 
     def test_a_display_that_cannot_even_be_taken_away_leaves_the_window_working(self):
@@ -320,7 +321,13 @@ class Window(unittest.TestCase):
         self.assertIsNone(self.app.pending)
 
     def test_cancel_pressed_as_the_download_ends_installs_nothing(self):
+        # Wingflight has published snapshots only so far: they are offered with test versions.
+        with patch("app.discover_version_entries", return_value=[]):
+            self.app.include_test.set(True)
+            self.app.toggle_test()
+            self.wait(lambda: "lua-scripts" in self.app.development and not self.app.busy)
         row = next(row for row in self.app.rows if row.policy["id"] == "lua-scripts")
+        self.assertIsNotNone(row.selected())
         before = {path for path in Path(self.card.name).rglob("*")}
         put, pressed = self.app.events.put, []
 

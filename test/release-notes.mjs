@@ -53,13 +53,13 @@ test("the release listing's body comes along, without another request", async ()
   const fetcher = async (url) => {
     calls.push(String(url));
     const policy = Object.values(policies).find((entry) => String(url).startsWith("https://api.github.com/repos/" + entry.repository + "/releases?"));
-    const name = { "edgetx-suite": "rfsuite-radio-install-v1.0.0_en.zip", "lua-scripts": "wingflight-lua-edgetx-1.0.0.zip", "ethos-suite": "wingflight-lua-ethos-suite-1.0.0-en.zip" }[policy.id];
+    const name = { "lua-scripts": "wingflight-lua-edgetx-1.0.0.zip", "ethos-suite": "wingflight-lua-ethos-suite-1.0.0-en.zip" }[policy.id];
     return Response.json([ { tag_name: "release/1.0.0", draft: false, published_at: "2026-01-01T00:00:00Z", body: policy.id === "lua-scripts" ? "<script>x</script>\r\nNotes" : null,
       assets: [ { id: 1, name, size: bytes.length, digest: "sha256:" + await sha256(bytes),
         browser_download_url: "https://github.com/" + policy.repository + "/releases/download/release/1.0.0/" + name } ] } ]);
   };
   const catalogue = remoteCatalogue(await discoverOfficialAssets({ requireDigest: true, fetcher }));
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
   assert.deepEqual(notesFor(catalogue, "lua-scripts", "release/1.0.0"), { state: "notes", body: "<script>x</script>\nNotes" });
   assert.deepEqual(notesFor(catalogue, "ethos-suite", "release/1.0.0"), { state: "empty" });
   assert.ok(catalogue.releases.every((release) => !("notes" in release)), "the notes never reach a release record (or the journal)");

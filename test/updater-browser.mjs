@@ -7,20 +7,38 @@ import { chromium } from "playwright-core";
 import { serveSite } from "../tools/serve-site.mjs";
 import { sha256 } from "../dist/app/hash.js";
 import { compareVersions } from "../dist/app/selection.js";
-import { ethosFiles, luaFiles, localRelease, suiteFiles, zipFiles } from "./fixtures.mjs";
+import { readZip } from "../dist/app/zip.js";
+import { ethosFiles, luaFiles, localRelease, zipFiles } from "./fixtures.mjs";
 
 const channel = process.argv[2] ?? "chrome";
 const quick = process.argv.includes("--quick");
-const catalog = JSON.parse(await readFile(new URL("../dist/catalog.json", import.meta.url), "utf8"));
+// The published catalogue, as the build holds it.
+const published = JSON.parse(await readFile(new URL("../dist/catalog.json", import.meta.url), "utf8"));
+// Wingflight has published only test versions so far, and the catalogue keeps one snapshot of each
+// package: two made-up releases of the Lua Scripts stand in for the releases that the checks of what a
+// row offers and preselects need. They are listed only, never downloaded. The page is served from a
+// copy of the build that carries them.
+const scriptsSample = published.releases.find((release) => release.packageId === "lua-scripts");
+assert(scriptsSample, "the catalogue lists the Lua Scripts");
+const madeUp = ["0.0.30", "0.0.31"].map((version, i) => {
+  const { githubAssetId: _id, ...release } = scriptsSample;
+  return { ...release, tag: "release/" + version, version, channel: "release", asset: "wingflight-lua-edgetx-" + version + ".zip",
+    file: "packages/lua-scripts/wingflight-lua-edgetx-" + version + ".zip", published: new Date(Date.UTC(2026, 0, 1 + i)).toISOString() };
+});
+const catalog = { ...published, releases: [...published.releases, ...madeUp] };
+const siteCopy = await mkdtemp(path.join(tmpdir(), "updater-site-"));
+await cp(fileURLToPath(new URL("../dist/", import.meta.url)), siteCopy, { recursive: true });
+await writeFile(path.join(siteCopy, "catalog.json"), JSON.stringify(catalog));
 const de = JSON.parse(await readFile(new URL("../i18n/de.json", import.meta.url), "utf8"));
 const EN = JSON.parse(await readFile(new URL("../i18n/en.json", import.meta.url), "utf8"));
-const server = await serveSite(0);
+const server = await serveSite(0, siteCopy);
 const url = "http://127.0.0.1:" + server.address().port + "/";
 const browser = await chromium.launch({ channel });
 let checks = 0;
 const check = (condition, name) => { assert(condition, name); checks++; console.log("ok", name); };
 const channelRank = { release: 0, candidate: 1, snapshot: 2 };
-const byId = (id) => catalog.releases.filter((r) => r.packageId === id && (r.language === "en" || r.language === "all"))
+// The newest published package (never a made-up one), as the installations below choose it.
+const byId = (id) => published.releases.filter((r) => r.packageId === id && (r.language === "en" || r.language === "all"))
   .sort((a, b) => channelRank[a.channel] - channelRank[b.channel] || Date.parse(b.published ?? "1970-01-01") - Date.parse(a.published ?? "1970-01-01"))[0];
 
 async function newContext(support = true) {
@@ -139,7 +157,7 @@ try {
   const tab = (page, system) => page.locator("#tab-" + system.toLowerCase());
   const selected = async (page) => (await page.locator("#system-tabs [aria-selected=true]").allTextContents()).join();
   const rows = (page) => page.locator("[data-package]").evaluateAll((items) => items.map((item) => item.dataset.package));
-  check(await selected(fallback.page) === "EdgeTX" && JSON.stringify(await rows(fallback.page)) === '["edgetx-suite","lua-scripts"]' &&
+  check(await selected(fallback.page) === "EdgeTX" && JSON.stringify(await rows(fallback.page)) === '["lua-scripts"]' &&
     await fallback.page.locator("#switch-ethos").isHidden(), "the EdgeTX tab shows the EdgeTX packages only and no Ethos step");
   const tabBoxes = await fallback.page.locator("#system-tabs [role=tab]").evaluateAll((items) => items.map((item) => [item.textContent, Math.round(item.getBoundingClientRect().width)]));
   check(tabBoxes.map(([name]) => name).join() === "EdgeTX,Ethos" && tabBoxes[0][1] === tabBoxes[1][1], "the two tabs are alike and in alphabetical order");
@@ -195,7 +213,7 @@ try {
   check(await source(fallback.page) === "local", "Space opens the focused source tab");
   await fallback.page.locator("#tab-download").click();
   // Taken from the catalogue: the check holds whether or not a package has a release yet.
-  for (const id of ["edgetx-suite", "lua-scripts", "ethos-suite"]) {
+  for (const id of ["lua-scripts", "ethos-suite"]) {
     await tab(fallback.page, id === "ethos-suite" ? "Ethos" : "EdgeTX").click();
     const testOnly = catalog.releases.some((r) => r.packageId === id) && !catalog.releases.some((r) => r.packageId === id && r.channel === "release");
     check((await fallback.page.locator('[data-package="' + id + '"]').textContent()).includes("Only test versions are published yet") === testOnly,
@@ -293,17 +311,17 @@ try {
   // Served from a copy of the build, so the deploy changes the copy and never the build itself.
   const copy = await mkdtemp(path.join(tmpdir(), "updater-deploy-"));
   try {
-    const dist = fileURLToPath(new URL("../dist/", import.meta.url));
-    await cp(dist, copy, { recursive: true, filter: (source) => !source.slice(dist.length).startsWith("packages") });
-    // This copy's catalogue has no Ethos release at all, for the row without releases below.
-    // It also carries release notes: one body with markup in it, one release that published none.
-    const luaRelease = byId("lua-scripts");
-    const quietRelease = catalog.releases.find((release) => release.packageId === "lua-scripts" && release.channel === "release" && release.tag !== luaRelease.tag);
+    await cp(siteCopy, copy, { recursive: true, filter: (source) => !source.slice(siteCopy.length + 1).startsWith("packages") });
+    // This copy's catalogue carries release notes: one body with markup in it, one release that
+    // published none. Later it loses the Ethos releases, for the row without releases below.
+    const [luaRelease, quietRelease] = catalog.releases.filter((release) => release.packageId === "lua-scripts" && release.channel === "release")
+      .sort((a, b) => compareVersions(b.version, a.version));
     const markup = '<img src=x onerror="window.notesRan=1"><script>window.notesRan=2</script>\n## Changes\n- [a link](https://example.org/)';
-    // And the suite's newest release in two languages, whatever languages the build's catalogue holds.
-    const suiteRelease = catalog.releases.find((release) => release.packageId === "edgetx-suite" && release.language === "en" && release.tag === byId("edgetx-suite").tag);
+    // And the Ethos suite's newest release in two languages, whatever languages the build's catalogue holds.
+    const suiteRelease = byId("ethos-suite");
     const german = (text) => text.replace(/en\.zip$/, "de.zip");
-    const trimmed = { ...catalog, releases: [...catalog.releases.filter((release) => release.packageId !== "ethos-suite" && !(release.packageId === "edgetx-suite" && release.language !== "en")),
+    const withoutEthos = catalog.releases.filter((release) => release.packageId !== "ethos-suite");
+    const trimmed = { ...catalog, releases: [...withoutEthos, suiteRelease,
         { ...suiteRelease, language: "de", asset: german(suiteRelease.asset), file: german(suiteRelease.file) }],
       notes: [ { packageId: "lua-scripts", tag: luaRelease.tag, body: markup }, { packageId: "lua-scripts", tag: quietRelease.tag, body: "" } ] };
     await writeFile(path.join(copy, "catalog.json"), JSON.stringify(trimmed));
@@ -336,15 +354,20 @@ try {
       check((await page.locator('[data-package="lua-scripts"] .notes-text').textContent()) === "This release has no release notes.",
         "another version shows its own notes; a release without notes says so");
       // The language chosen by hand is remembered for its package.
+      await page.locator("#tab-ethos").click();
       await page.locator("#include-test").setChecked(suiteRelease.channel !== "release");
-      const suiteLanguage = page.locator('[data-package="edgetx-suite"] select[data-field=language]');
+      const suiteLanguage = page.locator('[data-package="ethos-suite"] select[data-field=language]');
       check(await suiteLanguage.inputValue() === "en" && await page.evaluate(() => localStorage.getItem("updater.packageLanguages")) === null,
         "without a choice a package starts in English, and nothing is stored");
       await suiteLanguage.selectOption("de");
       await page.reload();
       await suiteLanguage.waitFor();
-      check(await suiteLanguage.inputValue() === "de" && await page.evaluate(() => localStorage.getItem("updater.packageLanguages")) === '{"edgetx-suite":"de"}',
+      check(await suiteLanguage.inputValue() === "de" && await page.evaluate(() => localStorage.getItem("updater.packageLanguages")) === '{"ethos-suite":"de"}',
         "the language chosen by hand is remembered for its package");
+      // Now without any Ethos release (the catalogue is fetched from the network first).
+      await writeFile(path.join(copy, "catalog.json"), JSON.stringify({ ...trimmed, releases: withoutEthos }));
+      await page.reload();
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller && !document.querySelector("#catalog-state").textContent.includes("..."));
       await page.locator("#tab-ethos").click();
       await page.locator("#include-test").check();
       const ethosRow = page.locator('[data-package="ethos-suite"]');
@@ -371,7 +394,7 @@ try {
       .sort((a, b) => compareVersions(b.version, a.version)), newest = scripts[0], older = scripts[1];
     const row = page.locator('[data-package="lua-scripts"]'), box = row.locator("input[type=checkbox]");
     const status = row.locator(".installed"), note = row.locator(".standing-note"), version = row.locator("select[data-field=version]");
-    const card = async (rf2) => { await seed(page, { "RADIO/radio.yml": "board: tx15\nsemver: 2.12.6\n", "SCRIPTS/WF/wf.lua": rf2 }); await cardSelected(page, "EdgeTX"); };
+    const card = async (wf) => { await seed(page, { "RADIO/radio.yml": "board: tx15\nsemver: 2.12.6\n", "SCRIPTS/WF/wf.lua": wf }); await cardSelected(page, "EdgeTX"); };
     const shown = async () => ({ status: await status.textContent(), note: await note.count() ? await note.textContent() : "", chosen: await version.inputValue(), ticked: await box.isChecked() });
     const named = (text) => 'luaVersion = "' + text + '"';
     await card(named(older.version));
@@ -410,20 +433,7 @@ try {
       await page.locator("#include-test").uncheck();
       check(await version.inputValue() === newest.tag && !await box.isChecked(), "hidden again, no older version takes over its tick");
     }
-    // A suite whose language file is there but cannot be read: no claim, no tick.
-    await page.evaluate(async () => {
-      const { BrowserCardStore } = await import("/app/browser-store.js");
-      const plain = BrowserCardStore.prototype.read;
-      BrowserCardStore.prototype.read = async function (path) { if (path.endsWith("/lib/system_locale.lua")) throw new DOMException("not readable", "NotReadableError"); return plain.call(this, path); };
-    });
-    await seed(page, { "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 0\nM.PATCH = 1\n", "SCRIPTS/RFSUITE/core/lib/system_locale.lua": 'local BAKED = "de"' });
-    await page.locator("#include-test").check();
-    await card(named(newest.version));
-    const suite = page.locator('[data-package="edgetx-suite"]');
-    check(await suite.locator(".installed").textContent() === fill("packages.installed", { version: "0.0.1" }) && await suite.locator(".standing-note").textContent() === EN["packages.noteUncertain"] &&
-      !await suite.locator("input[type=checkbox]").isChecked(), "an installed suite whose language cannot be read claims no update and is not ticked");
-    await page.locator("#include-test").uncheck();
-    await card("rf2 = {}");
+    await card("wf = {}");
     check(JSON.stringify(await shown()) === JSON.stringify({ status: EN["packages.notReadable"], note: "", chosen: newest.tag, ticked: true }), "a version that cannot be read is said so, and stays ticked");
     await context.close();
   }
@@ -433,13 +443,10 @@ try {
   await seed(edge.page, {
     "RADIO/radio.yml": "board: tx16smk3\nsemver: 2.12.6\n",
     "MODELS/model.yml": "pilot's model",
-    "SCRIPTS/RFSUITE/user/preferences.ini": "pilot suite data",
-    "SCRIPTS/TOOLS/rfsuite.lua": "old suite",
-    "SCRIPTS/TOOLS/rfsuite-core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1",
-    "SCRIPTS/TOOLS/rfsuite.luac": "old bytecode",
-    "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.0"',
-    "SCRIPTS/WF/settings.lua": "pilot RF2 settings",
-    "SCRIPTS/TOOLS/wf.lua": "old RF2 tool"
+    "SCRIPTS/WF/wf.lua": 'luaVersion = "0.0.10"',
+    "SCRIPTS/WF/settings.lua": "pilot settings",
+    "SCRIPTS/TOOLS/wf.lua": "old tool",
+    "WIDGETS/WfTool/main.luac": "old bytecode"
   });
   await edge.page.locator("#debug-log").check();
   // A card of the other system than the open tab switches the tab, and the log says so.
@@ -467,8 +474,6 @@ try {
   check(await edge.page.evaluate(() => localStorage.getItem("updater.debugLog")) === "0", "debug log switch is remembered");
   check(await edge.page.locator("#card-details").textContent().then((text) => text.includes("tx16smk3")), "EdgeTX card and installed software detected");
   check(await edge.page.locator('[data-package="ethos-suite"]').count() === 0, "incompatible software omitted");
-  if (quick) await edge.page.locator('[data-package="edgetx-suite"] input[type=checkbox]').uncheck();
-  else await choose(edge.page, "edgetx-suite");
   await choose(edge.page, "lua-scripts");
   // A choice survives a round trip through the other tab (an installed package is ticked by
   // default, so a lost choice would come back ticked), and nothing of a hidden tab is installed.
@@ -486,9 +491,7 @@ try {
   // While nothing can be installed the reason stands beside the button; a version chosen by hand ticks
   // its package, a redraw does not.
   const reason = () => edge.page.locator("#install-reason").evaluate((line) => line.hidden ? "" : line.textContent);
-  const suiteBox = edge.page.locator('[data-package="edgetx-suite"] input[type=checkbox]'), suiteTicked = await suiteBox.isChecked();
   check(await reason() === "", "no reason is shown while the packages can be installed");
-  if (suiteTicked) await suiteBox.uncheck();
   await scriptsBox.uncheck();
   check(await reason() === EN["reason.nothingTicked"] && await edge.page.locator("#install-selected").isDisabled(), "without a tick the page says to tick a package");
   await tab(edge.page, "Ethos").click();
@@ -504,7 +507,6 @@ try {
   check(!await scriptsBox.isChecked(), "a tick taken away stays away until the next choice by hand");
   await scriptsVersion.selectOption(kept);
   check(await scriptsBox.isChecked(), "the next choice by hand ticks it again");
-  if (suiteTicked) await suiteBox.check();
   // The status of an action sits right below the tab rows and stays at the top of the window while
   // it runs, with Cancel beside it and the notice to keep the page open.
   await edge.page.evaluate(() => window.scrollTo(0, 0));
@@ -557,14 +559,12 @@ try {
   const installLog = await edge.page.locator("#activity-text").textContent();
   check(installLog.includes("Removing temporary files") && /Verifying installation took \d+\.\d s/.test(installLog) &&
     /files are on the card in the same size/.test(installLog), "the log names each phase with the time it took, the unchanged files and the cleanup");
-  check(installed.includes("Installed " + (quick ? "1" : "2") + " package"), "selected actual EdgeTX packages installed through the UI");
-  check((await read(edge.page, "SCRIPTS/WF/wf.lua")).includes(byId("lua-scripts").version), "Lua scripts release read back");
-  check(await read(edge.page, "SCRIPTS/WF/settings.lua") === "pilot RF2 settings", "pilot settings preserved");
+  check(installed.includes("Installed 1 package"), "the selected actual EdgeTX package installed through the UI");
+  check((await read(edge.page, "SCRIPTS/WF/wf.lua")).includes("luaVersion") && await read(edge.page, "SCRIPTS/TOOLS/wf.lua") !== "old tool",
+    "Lua scripts release read back");
+  check(await read(edge.page, "SCRIPTS/WF/settings.lua") === "pilot settings", "pilot settings preserved");
   check(await read(edge.page, "MODELS/model.yml") === "pilot's model", "model preserved");
-  if (!quick) {
-    check(await read(edge.page, "SCRIPTS/RFSUITE/user/preferences.ini") === "pilot suite data", "suite user data preserved");
-    check(await read(edge.page, "SCRIPTS/TOOLS/rfsuite.luac") === null, "stale suite entry bytecode removed");
-  }
+  check(await read(edge.page, "WIDGETS/WfTool/main.luac") === null, "stale entry bytecode removed");
 
   // Cancel through the page: each card read and write is slowed down, so the press lands while the
   // installation runs. Before staging nothing is written; during staging the installation stops
@@ -786,7 +786,7 @@ try {
     "the package detected and the version read from the ZIP are shown before the confirmation and named in it");
   check(steps.includes("Local ZIP: no published release matches") && steps.includes("Local ZIP: layout candidates: lua-scripts") &&
     steps.includes("Local ZIP: package lua-scripts (layout)"), "the debug log names each step of the package detection");
-  check(await read(edge.page, "SCRIPTS/WF/settings.lua") === "pilot RF2 settings", "settings preserved through recovery and local ZIP");
+  check(await read(edge.page, "SCRIPTS/WF/settings.lua") === "pilot settings", "settings preserved through recovery and local ZIP");
 
   local = await installLocal(localBytes, "0".repeat(64));
   check(local.error && local.message === en["error.hashMismatch"] && edge.page.dialogs.length === 0, "a wrong SHA-256 is refused before any question");
@@ -807,13 +807,15 @@ try {
     unverifiedLog.includes(en["local.unverifiedShort"]) && !unverifiedLog.split("\n").at(-2).includes("verified and installed"),
     "confirmed, it installs and neither the result nor the log calls it verified");
 
-  const published = byId("lua-scripts");
-  const publishedBytes = new Uint8Array(await (await fetch(url + published.file)).arrayBuffer());
+  const official = byId("lua-scripts");
+  const publishedBytes = new Uint8Array(await (await fetch(url + official.file)).arrayBuffer());
   local = await installLocal(publishedBytes, "", "renamed.zip");
   check(!local.error && local.message.includes("Local ZIP verified") && local.found.includes(en["local.checkOfficial"]) &&
-    local.found.startsWith("Package: Wingflight Lua Scripts\nVersion: " + published.version) && !edge.page.dialogs[0].includes(en["local.unverified"]),
+    local.found.startsWith("Package: Wingflight Lua Scripts\nVersion: " + official.version) && !edge.page.dialogs[0].includes(en["local.unverified"]),
     "an empty SHA-256 and a published release: treated as that release, without the warning");
-  check((await read(edge.page, "SCRIPTS/WF/wf.lua")).includes(published.version), "the published release is on the card");
+  // Its wf.lua, as the ZIP holds it (the 0.0.46 Lua Scripts still name 2.3.0 in it).
+  const officialScripts = new TextDecoder().decode(await readZip(publishedBytes).find((entry) => entry.name === "SCRIPTS/WF/wf.lua").data());
+  check(await read(edge.page, "SCRIPTS/WF/wf.lua") === officialScripts, "the published release is on the card");
   check(await edge.page.locator("#local-found details.release-notes").count() === 1, "a local ZIP that is a published release shows that release's notes");
 
   const noVersion = zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": "return {}" });
@@ -823,10 +825,6 @@ try {
     "a package that names no version is shown as unknown");
   await edge.page.locator("#local-sha").fill("a");
   check(await edge.page.locator("#local-found").isHidden(), "a changed checksum clears what was found for the earlier one");
-  // The package comes from the ZIP: a suite ZIP is the suite, with no package chosen anywhere.
-  local = await installLocal(zipFiles(suiteFiles));
-  check(local.found.startsWith("Package: RFSuite for EdgeTX\nVersion: 1.0.0") && edge.page.dialogs[0].includes("RFSuite for EdgeTX 1.0.0") &&
-    local.message === en["local.cancelled"], "a suite ZIP is detected as RFSuite for EdgeTX");
   const refusedLocal = async (bytes, text, label) => {
     const before = await read(edge.page, "SCRIPTS/WF/wf.lua");
     local = await installLocal(bytes);
@@ -836,44 +834,10 @@ try {
   await refusedLocal(zipFiles(ethosFiles), en["error.localOtherTab"].replace("{name}", "Wingflight Suite for Ethos").replace("{system}", "Ethos"),
     "an Ethos ZIP on the EdgeTX tab is refused with the tab it belongs to, before any question, nothing written");
   await refusedLocal(zipFiles({ "README.md": "x", "docs/a.txt": "y" }), en["error.localUnknown"]
-    .replace("{packages}", "RFSuite for EdgeTX, Wingflight Lua Scripts, Wingflight Suite for Ethos").replace("{found}", "README.md, docs"),
+    .replace("{packages}", "Wingflight Lua Scripts, Wingflight Suite for Ethos").replace("{found}", "README.md, docs"),
     "a ZIP that is no known package is refused naming what it holds");
-  await refusedLocal(zipFiles({ ...suiteFiles, ...luaFiles }), en["error.localAmbiguous"].replace("{packages}", "RFSuite for EdgeTX, Wingflight Lua Scripts"),
+  await refusedLocal(zipFiles({ ...ethosFiles, ...luaFiles }), en["error.localAmbiguous"].replace("{packages}", "Wingflight Lua Scripts, Wingflight Suite for Ethos"),
     "a ZIP that matches more than one package is refused");
-  // The EdgeTX the radio runs (semver: in RADIO/radio.yml), as the desktop app advises on it: below
-  // 2.11 a warning that the suite does not run, below 2.12.6 a quiet hint, else nothing.
-  const fill = (key, values) => Object.entries(values).reduce((text, [name, value]) => text.replace("{" + name + "}", value), en[key]);
-  const unsupported = (found) => fill("card.edgetxUnsupported", { found, floor: "2.11.0" });
-  const advice = async (semver) => {
-    await seed(edge.page, { "RADIO/radio.yml": "board: tx16smk3\nsemver: " + semver + "\n" });
-    await cardSelected(edge.page, "EdgeTX");
-    await edge.page.waitForFunction((semver) => [...document.querySelectorAll("#card-details dd")].some((d) => d.textContent === semver), semver);
-    const box = edge.page.locator("#card-advice");
-    return { hidden: await box.isHidden(), text: await box.textContent(), warning: await box.evaluate((b) => b.classList.contains("warning")) };
-  };
-  for (const [semver, expected] of [ ["2.10.5", "unsupported"], ["2.11.0", "older"], ["2.12.5", "older"], ["2.12.6", null], ["3.0.0", null], ["2.12.6-nightly", null] ]) {
-    const shown = await advice(semver);
-    check(expected === "unsupported" ? !shown.hidden && shown.warning && shown.text === unsupported(semver) :
-      expected === "older" ? !shown.hidden && !shown.warning && shown.text === fill("card.edgetxOlder", { found: semver, recommended: "2.12.6" }) :
-      shown.hidden && shown.text === "", "EdgeTX " + semver + " on the card: " + (expected ?? "no advice"));
-  }
-  await advice("2.10.5");
-  local = await installLocal(zipFiles(suiteFiles));
-  check(edge.page.dialogs[0].endsWith("\n\n" + unsupported("2.10.5")) && local.message === en["local.cancelled"],
-    "below EdgeTX 2.11 the confirmation for RFSuite for EdgeTX carries the warning");
-  local = await installLocal(zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "1.3.0"' }));
-  check(!edge.page.dialogs[0].includes(unsupported("2.10.5")), "the Lua Scripts are installed without it");
-  await edge.page.locator("#tab-download").click();
-  edge.page.dialogs = [];
-  await choose(edge.page, "edgetx-suite");
-  await edge.page.locator("#install-selected").click();
-  await edge.page.waitForFunction(() => !document.querySelector("#choose-card").disabled);
-  check(edge.page.dialogs[0]?.endsWith("\n\n" + unsupported("2.10.5")), "and so does the Download tab's confirmation");
-  await advice("2.12.5");
-  await edge.page.locator("#tab-local").click();
-  local = await installLocal(zipFiles(suiteFiles));
-  check(!edge.page.dialogs[0].includes(unsupported("2.12.5")) && !edge.page.dialogs[0].includes("EdgeTX 2.12.6 is recommended"), "from EdgeTX 2.11 on the confirmation has no warning");
-  await advice("2.12.6");
   edge.page.answerDialog = undefined;
   check(edge.errors.length === 0, "EdgeTX UI no uncaught errors");
   await edge.context.close();
@@ -908,7 +872,8 @@ try {
   await choose(ethos.page, "ethos-suite");
   await ethos.page.locator("#install-selected").click();
   check((await waitOperation(ethos.page)).includes("Installed 1 package"), "official Ethos package installs through UI");
-  check((await read(ethos.page, "scripts/wfsuite/main.lua")).includes("major = " + byId("ethos-suite").version.split(".")[0]), "Ethos main script read back");
+  // The published packages name their version in main.lua's suffix.
+  check((await read(ethos.page, "scripts/wfsuite/main.lua")).includes('suffix = "' + byId("ethos-suite").version + '"'), "Ethos main script read back");
   check(await read(ethos.page, "scripts/other/main.lua") === "other app", "another Ethos app preserved");
   check(await read(ethos.page, "models/model.bin") === "pilot model", "Ethos model preserved");
   check(ethos.errors.length === 0, "Ethos UI no uncaught errors");
@@ -937,4 +902,5 @@ try {
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));
+  await rm(siteCopy, { recursive: true, force: true });
 }

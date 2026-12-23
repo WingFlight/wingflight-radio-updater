@@ -9,7 +9,7 @@ import i18n
 from app import App, catalogue_path
 from core import CardStore, Catalogue, recognise
 from development import Branch
-from self_test import EDGE_CARD, populate
+from self_test import ETHOS_CARD, populate
 
 
 class Remembered(unittest.TestCase):
@@ -29,11 +29,12 @@ class Remembered(unittest.TestCase):
         dialog.start()
         self.addCleanup(dialog.stop)
         i18n.load("en")
+        i18n.store_setting("systemTab", "Ethos")  # the rows of the Ethos suite, which has languages
         self.catalogue = Catalogue(catalogue_path())
         # Two languages of one release, whatever the generated catalogue holds.
-        first = next(row for row in self.catalogue.releases if row["packageId"] == "edgetx-suite")
+        first = next(row for row in self.catalogue.releases if row["packageId"] == "ethos-suite")
         self.catalogue.releases = [dict(first, tag="release/9.0.0", version="9.0.0", channel="release", language=language,
-                                        file=f"packages/edgetx-suite/{language}.zip") for language in ("en", "de")]
+                                        file=f"packages/ethos-suite/{language}.zip") for language in ("en", "de")]
         self.app = App(self.root, self.catalogue, first=False)
 
     def tearDown(self):
@@ -48,7 +49,7 @@ class Remembered(unittest.TestCase):
         self.app = App(self.root, self.catalogue, first=False)
 
     def row(self):
-        return next(row for row in self.app.rows if row.policy["id"] == "edgetx-suite")
+        return next(row for row in self.app.rows if row.policy["id"] == "ethos-suite")
 
     def test_include_test_versions_is_remembered(self):
         self.assertFalse(self.app.include_test.get())
@@ -67,7 +68,7 @@ class Remembered(unittest.TestCase):
         choose(self.row().languages, "de")
         self.assertFalse(self.row().checked.get(), "without a card nothing is ticked")
         with tempfile.TemporaryDirectory() as card:
-            populate(Path(card), EDGE_CARD)
+            populate(Path(card), ETHOS_CARD)
             self.app.store = CardStore(card)
             self.app.info = dict(recognise(self.app.store), packages={})
             self.row().forget()
@@ -91,17 +92,17 @@ class Remembered(unittest.TestCase):
             self.app.availability()
             self.assertEqual(reason(), "An installation was interrupted. Resume or cancel it first.")
             self.app.pending = None
-            self.app.choose_tab("Ethos")
+            self.app.choose_tab("EdgeTX")
             self.app.availability()
-            self.assertEqual(reason(), "The card is an EdgeTX card. Open the EdgeTX tab.")
+            self.assertEqual(reason(), "The card is an Ethos card. Open the Ethos tab.")
 
     def test_a_development_build_chosen_by_hand_ticks_the_package(self):
         with tempfile.TemporaryDirectory() as card:
-            populate(Path(card), EDGE_CARD)
+            populate(Path(card), ETHOS_CARD)
             self.app.store = CardStore(card)
             self.app.info = dict(recognise(self.app.store), packages={})
-            self.app.development = {"edgetx-suite": [(Branch("master", "a" * 40), None)]}
-            self.app.language_lists = {("edgetx-suite", "a" * 40): ("en",)}
+            self.app.development = {"ethos-suite": [(Branch("master", "a" * 40), None)]}
+            self.app.language_lists = {("ethos-suite", "a" * 40): ("en",)}
             self.app.include_test.set(True)
             self.app.render()
             row = self.row()
@@ -112,15 +113,15 @@ class Remembered(unittest.TestCase):
             self.assertEqual(str(self.app.install_button["state"]), "normal")
 
     def test_a_development_build_starts_in_the_language_chosen_before(self):
-        self.app.development = {"edgetx-suite": [(Branch("master", "a" * 40), None)]}
-        self.app.language_lists = {("edgetx-suite", "a" * 40): ("de", "en", "fr")}
+        self.app.development = {"ethos-suite": [(Branch("master", "a" * 40), None)]}
+        self.app.language_lists = {("ethos-suite", "a" * 40): ("de", "en", "fr")}
         self.app.include_test.set(True)
 
         def opened(installed=None, by_hand=None):
             """The language of the development build, chosen in a fresh window after `by_hand` for the release."""
             row = self.row()
             row.forget()
-            self.app.info = {"system": "EdgeTX", "board": "", "firmware": "", "packages": {"edgetx-suite": installed} if installed else {}}
+            self.app.info = {"system": "Ethos", "board": "", "firmware": "", "packages": {"ethos-suite": installed} if installed else {}}
             row.load(self.catalogue.releases, installed, True, True)
             if by_hand:
                 row.languages.set(by_hand)
@@ -128,7 +129,7 @@ class Remembered(unittest.TestCase):
             row.versions.set(next(iter(row.development)))
             row.versions.event_generate("<<ComboboxSelected>>")
             return row.languages.get()
-        i18n.store_setting("packageLanguages", {"edgetx-suite": "fr"})
+        i18n.store_setting("packageLanguages", {"ethos-suite": "fr"})
         self.assertEqual(opened(), "fr", "the releases have no French")
         self.assertEqual(opened(installed=("8.0.0", "en")), "en", "the card's language wins")
         self.assertEqual(opened(installed=("8.0.0", "en"), by_hand="de"), "de", "a choice made now wins over the card")
@@ -138,18 +139,18 @@ class Remembered(unittest.TestCase):
         self.assertIsNone(i18n.setting("packageLanguages"), "nothing is stored before the pilot chooses")
         self.row().languages.set("de")
         self.row().languages.event_generate("<<ComboboxSelected>>")
-        self.assertEqual(i18n.setting("packageLanguages"), {"edgetx-suite": "de"})
+        self.assertEqual(i18n.setting("packageLanguages"), {"ethos-suite": "de"})
         self.restart()
         self.assertEqual(self.row().selected()["language"], "de")
         with tempfile.TemporaryDirectory() as card:
-            populate(Path(card), EDGE_CARD)
+            populate(Path(card), ETHOS_CARD)
             self.app.store = CardStore(card)
-            self.app.info = dict(recognise(self.app.store), packages={"edgetx-suite": ("8.0.0", "en")})
+            self.app.info = dict(recognise(self.app.store), packages={"ethos-suite": ("8.0.0", "en")})
             self.row().forget()
             self.app.render()
             self.assertEqual(self.row().selected()["language"], "en", "the card's language wins")
             self.app.store = None
-        self.assertEqual(i18n.setting("packageLanguages"), {"edgetx-suite": "de"}, "and does not replace the pilot's choice")
+        self.assertEqual(i18n.setting("packageLanguages"), {"ethos-suite": "de"}, "and does not replace the pilot's choice")
 
     def test_the_log_is_closed_until_the_pilot_opens_it_or_an_error_does(self):
         self.assertFalse(self.app.log_body.winfo_manager())

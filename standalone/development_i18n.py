@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Reviewed build-time translation transforms from Wingflight EdgeTX Suite.
+"""Reviewed build-time translation transforms from Rotorflight EdgeTX Suite, used by the Ethos builds.
 
 Derived from .vscode/scripts/precompile_i18n.py and resolve_i18n_tags.py
-at https://github.com/WingFlight/wingflight-lua-edgetx-suite/tree/d95e32f85103262f1daecca94bd1e0ef15f063b1
+at https://github.com/rotorflight/rotorflight-lua-edgetx-suite/tree/d95e32f85103262f1daecca94bd1e0ef15f063b1
 The precompiler is adapted to pure text input/output. CLI and file-write
 functions are omitted; development archives supply data only.
 """

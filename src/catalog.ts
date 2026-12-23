@@ -28,9 +28,7 @@ export function matchAsset(id: PackageId, tag: string, asset: string): { version
     const expected = "wingflight-lua-edgetx-" + (tag.startsWith("snapshot/") ? "snapshot-" : "") + version + ".zip";
     return asset === expected ? { version, language: "all" } : null;
   }
-  const prefix = id === "edgetx-suite" ? "rfsuite-radio-install-v" + version + "_" :
-    asset.startsWith("wingflight-lua-ethos-suite-lite-") ? "wingflight-lua-ethos-suite-lite-" + version + "-" :
-      "wingflight-lua-ethos-suite-" + version + "-";
+  const prefix = "wingflight-lua-ethos-suite-" + version + "-";
   if (!asset.startsWith(prefix) || !asset.endsWith(".zip")) return null;
   const language = asset.slice(prefix.length, -4);
   return /^[a-z]{2}(?:-[a-z]{2})?$/.test(language) ? { version, language } : null;

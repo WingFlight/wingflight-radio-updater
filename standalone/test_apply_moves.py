@@ -14,9 +14,11 @@ import diagnostics
 from core import STAGING, CardStore, Catalogue, Installer, local_release
 from self_test import CATALOGUE, EDGE_CARD, SUITE, FaultStore, archive, populate
 
-PACKAGE = dict(SUITE, **{f"SCRIPTS/RFSUITE/core/lib/module{i}.lua": f"module {i}" for i in range(8)})
-ENTRY = "SCRIPTS/TOOLS/rfsuite.lua"
-PROTECTED = "SCRIPTS/RFSUITE/user/preferences.ini"  # never installed over the pilot's file
+# One entry file, so the entry is told apart from everything else.
+PACKAGE = dict({path: text for path, text in SUITE.items() if path != "SCRIPTS/FUNCTIONS/wfbg.lua"},
+               **{f"SCRIPTS/WF/lib/module{i}.lua": f"module {i}" for i in range(8)})
+ENTRY = "SCRIPTS/TOOLS/wf.lua"
+PROTECTED = "SCRIPTS/WF/settings.lua"  # never installed over the pilot's file
 CODE = [path for path in PACKAGE if path not in (ENTRY, PROTECTED)]
 
 
@@ -37,7 +39,7 @@ class Moves(unittest.TestCase):
         self.policies = Catalogue(CATALOGUE).policies
         self.installer = Installer(self.policies, self.store, lambda *event: self.events.append(event))
         self.data = archive(PACKAGE)
-        self.release = local_release("edgetx-suite", "local.zip", self.data)
+        self.release = local_release("lua-scripts", "local.zip", self.data)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -56,7 +58,7 @@ class Moves(unittest.TestCase):
         self.installer.install(self.release, self.data)
         self.assert_installed()
         destinations = [path for path in self.store.writes if not path.startswith("WFUPDATE/")]
-        self.assertEqual(destinations, ["SCRIPTS/TOOLS/rfsuite.lua"], "only the entry file is written in place")
+        self.assertEqual(destinations, ["SCRIPTS/TOOLS/wf.lua"], "only the entry file is written in place")
         self.assertEqual(sorted(self.store.moves), sorted(CODE), "everything else is renamed from staging")
         self.assertIn("Removing temporary files", self.phases())
         # The final verification still reads every file in place.
@@ -110,12 +112,12 @@ class Moves(unittest.TestCase):
         self.assert_installed()
 
     def test_interrupted_entry_copy_resumes(self):
-        self.store.fault = lambda path: path == "SCRIPTS/TOOLS/rfsuite.lua"
+        self.store.fault = lambda path: path == "SCRIPTS/TOOLS/wf.lua"
         with self.assertRaisesRegex(OSError, "Injected write"):
             self.installer.install(self.release, self.data)
         self.store.fault = None
         # Every code file was moved; the entry file's staged copy is still there for the resume.
-        self.assertEqual(self.store.read(f"{STAGING}/SCRIPTS/TOOLS/rfsuite.lua"), PACKAGE["SCRIPTS/TOOLS/rfsuite.lua"].encode())
+        self.assertEqual(self.store.read(f"{STAGING}/SCRIPTS/TOOLS/wf.lua"), PACKAGE["SCRIPTS/TOOLS/wf.lua"].encode())
         self.installer.resume()
         self.assert_installed()
 
@@ -158,7 +160,7 @@ class Moves(unittest.TestCase):
         self.installer.install(self.release, self.data)
         self.assert_installed()
         content = [path for path in self.store.writes if not path.startswith("WFUPDATE/transaction.json")]
-        self.assertEqual(sorted(content), sorted([f"{STAGING}/SCRIPTS/TOOLS/rfsuite.lua", "SCRIPTS/TOOLS/rfsuite.lua"]))
+        self.assertEqual(sorted(content), sorted([f"{STAGING}/SCRIPTS/TOOLS/wf.lua", "SCRIPTS/TOOLS/wf.lua"]))
         self.assertEqual(self.store.moves, [])
         unchanged = [event for event in self.events if event[0] == "Unchanged files"]
         self.assertEqual(unchanged, [("Unchanged files", len(CODE), len(CODE) + 1, "")])
@@ -223,9 +225,9 @@ class Moves(unittest.TestCase):
 
     def test_the_space_to_replace_a_file_of_the_same_size_is_checked_before_the_entries_go(self):
         # One file taken for unchanged is larger than all other files together, and holds other contents.
-        large = "SCRIPTS/RFSUITE/core/lib/large.lua"
+        large = "SCRIPTS/WF/lib/large.lua"
         data = archive(dict(PACKAGE, **{large: "x" * 4_000_000}))
-        release = local_release("edgetx-suite", "local.zip", data)
+        release = local_release("lua-scripts", "local.zip", data)
         put(self.root, {large: "#" * 4_000_000})
         before = self.store.read(ENTRY)
         usage = core.shutil.disk_usage(self.root)
@@ -272,14 +274,14 @@ class Moves(unittest.TestCase):
     def test_entry_files_are_never_left_unstaged(self):
         put(self.root, {ENTRY: PACKAGE[ENTRY]})
         self.installer.install(self.release, self.data)
-        self.assertIn(f"{STAGING}/SCRIPTS/TOOLS/rfsuite.lua", self.store.writes)
+        self.assertIn(f"{STAGING}/SCRIPTS/TOOLS/wf.lua", self.store.writes)
         self.assert_installed()
 
     def test_journal_rejects_unchanged_entries_and_unknown_paths(self):
         tx = dict(format=1, phase="ready", release=self.release, protectedCount=0,
                   files=[dict(path=path, size=len(PACKAGE[path]), sha256="0" * 64) for path in CODE + [ENTRY]])
         self.installer.validate_tx(dict(tx, unchanged=CODE[:2]))
-        for bad in (["SCRIPTS/TOOLS/rfsuite.lua"], ["MODELS/model.yml"], [CODE[0], CODE[0]], "text"):
+        for bad in (["SCRIPTS/TOOLS/wf.lua"], ["MODELS/model.yml"], [CODE[0], CODE[0]], "text"):
             with self.subTest(unchanged=bad), self.assertRaises(ValueError):
                 self.installer.validate_tx(dict(tx, unchanged=bad))
 
@@ -377,7 +379,7 @@ class EmptyCard(unittest.TestCase):
         self.events = []
         self.installer = Installer(Catalogue(CATALOGUE).policies, self.store, lambda *event: self.events.append(event))
         self.data = archive(PACKAGE)
-        self.release = local_release("edgetx-suite", "local.zip", self.data)
+        self.release = local_release("lua-scripts", "local.zip", self.data)
 
     def assert_installed(self):
         for path in CODE + [ENTRY]:
@@ -427,7 +429,7 @@ class EmptyCard(unittest.TestCase):
         self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_anything_of_the_package_on_the_card_keeps_the_way_through_staging(self):
-        for path in (ENTRY, ENTRY + "c", "SCRIPTS/RFSUITE/core/left.lua"):
+        for path in (ENTRY, ENTRY + "c", "SCRIPTS/WF/left.lua"):
             with self.subTest(path=path):
                 put(self.root, {path: "left over"})
                 self.store.writes.clear()
@@ -436,12 +438,12 @@ class EmptyCard(unittest.TestCase):
                 self.assert_installed()
                 if path == ENTRY:
                     # An empty folder named like a file of the package.
-                    shutil.rmtree(self.root / "SCRIPTS/RFSUITE")
+                    shutil.rmtree(self.root / "SCRIPTS/WF")
                     (self.root / ENTRY).unlink()
                     (self.root / CODE[0]).mkdir(parents=True)
                     self.installer.install(self.release, self.data)
                     self.assert_installed()
-                shutil.rmtree(self.root / "SCRIPTS/RFSUITE")
+                shutil.rmtree(self.root / "SCRIPTS/WF")
                 (self.root / ENTRY).unlink()
 
 

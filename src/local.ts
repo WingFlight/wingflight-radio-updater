@@ -3,7 +3,7 @@ import { UNKNOWN_VERSION, validateRelease } from "./catalog.js";
 import { decoder, isHash, sha256, normaliseHash } from "./hash.js";
 import { key } from "./paths.js";
 import { detectPackages, findEthosRoot, policies } from "./policies.js";
-import { coreLayouts, ethosVersion, scriptsVersion, suiteVersion } from "./recognise.js";
+import { ethosVersion, scriptsVersion } from "./recognise.js";
 import { MAX_ARCHIVE_BYTES, readZip } from "./zip.js";
 import { debug, traced } from "./trace.js";
 
@@ -61,11 +61,8 @@ export async function packageVersion(id: PackageId, bytes: Uint8Array): Promise<
       return entry && entry.size <= MAX_VERSION_FILE ? decoder.decode(await entry.data()) : null;
     };
     let found: string | null;
-    if (id === "edgetx-suite") {
-      const layouts = coreLayouts.filter((layout) => entries.has(key(layout + "/lib/version.lua")));
-      found = layouts.length === 1 ? suiteVersion(await text(layouts[0] + "/lib/version.lua")) : null;
-    } else if (id === "lua-scripts") {
-      found = scriptsVersion(await text("SCRIPTS/WF/wf.lua"), await text("SCRIPTS/WF/ui.lua"));
+    if (id === "lua-scripts") {
+      found = scriptsVersion(await text("SCRIPTS/WF/wf.lua"));
     } else {
       const root = findEthosRoot(new Set(entries.keys()));
       found = root === null ? null : ethosVersion(await text(root + "main.lua")).version;

@@ -1,1 +1,0 @@
-- While an action runs and the status panel is out of view, a bar fixed to the bottom of the web page shows the step, the progress and the current file. The desktop app already keeps its status at the bottom.

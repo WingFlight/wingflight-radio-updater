@@ -46,13 +46,12 @@ async function publish(release, bytes, { optional = false } = {}) {
   console.log(release.packageId, release.tag, release.language, prepared.files.length + " files", release.sha256);
 }
 
-// The offline preview uses three assets captured and independently checked against
+// The offline preview uses two assets captured and independently checked against
 // GitHub's published release digests. It is not the scheduled release catalogue.
 async function preview() {
   const sources = [
-    { packageId: "edgetx-suite", tag: "snapshot/0.3.0", asset: "rfsuite-radio-install-v0.3.0_en.zip", source: "suite.zip", sha256: "7347ab7df186afca1895522366e2ba52a8bfd5e52e22eb46fb8865705169066d", githubAssetId: 771110344 },
-    { packageId: "lua-scripts", tag: "release/2.3.0.1", asset: "wingflight-lua-edgetx-2.3.0.1.zip", source: "scripts.zip", sha256: "7d681de14e423dfe052438b10a900f51820d89e8c6ed1af976fb5d89ed93c38c", githubAssetId: 723585850 },
-    { packageId: "ethos-suite", tag: "release/2.3.0", asset: "wingflight-lua-ethos-suite-2.3.0-en.zip", source: "wingflight-lua-ethos-suite-2.3.0-en.zip", sha256: "494e92dd82f960cb06f2812ff78ab002b5f116a5c5955e5e470e08663516fedb" }
+    { packageId: "lua-scripts", tag: "snapshot/0.0.46", asset: "wingflight-lua-edgetx-snapshot-0.0.46.zip", source: "wingflight-lua-edgetx-snapshot-0.0.46.zip", sha256: "a7008128eac35cbfc7e70af9e8f2a5ede83e10005eb4de56afcedcde72753037", githubAssetId: 898070425 },
+    { packageId: "ethos-suite", tag: "snapshot/0.0.46", asset: "wingflight-lua-ethos-suite-0.0.46-en.zip", source: "wingflight-lua-ethos-suite-0.0.46-en.zip", sha256: "3e2efbce754e808a66bc2e7007188903e194759cf4e9472471b9e627cc2f6500", githubAssetId: 898071129 }
   ];
   for (const { source, ...metadata } of sources) {
     const bytes = await readFile(path.join(root, "packages", source));

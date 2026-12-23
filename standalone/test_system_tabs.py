@@ -10,7 +10,7 @@ from unittest.mock import patch
 import i18n
 from app import App, catalogue_path
 from core import CardStore, Catalogue, recognise
-from self_test import EDGE_CARD, ETHOS_CARD, populate
+from self_test import EDGE_CARD, ETHOS_CARD, populate, with_releases
 
 
 class Window(unittest.TestCase):
@@ -30,7 +30,7 @@ class Window(unittest.TestCase):
         self.app = self.open()
 
     def open(self):
-        return App(self.root, Catalogue(catalogue_path()), first=False)
+        return App(self.root, with_releases(Catalogue(catalogue_path())), first=False)
 
     def tearDown(self):
         if hasattr(self, "root"):
@@ -52,7 +52,7 @@ class Window(unittest.TestCase):
 class SystemTabs(Window):
     def test_first_visit_is_edgetx_and_shows_its_packages_only(self):
         self.assertEqual(self.app.system_tab.get(), "EdgeTX")
-        self.assertEqual(self.shown(), ["edgetx-suite", "lua-scripts"])
+        self.assertEqual(self.shown(), ["lua-scripts"])
         self.assertFalse(self.app.switch_ethos.winfo_manager(), "no Ethos step on the EdgeTX tab")
         self.assertEqual([str(button["text"]) for button in self.app.tab_buttons.values()], ["EdgeTX", "Ethos"])
         self.assertEqual(len({str(button["style"]) for button in self.app.tab_buttons.values()}), 1, "both tabs alike")
@@ -121,9 +121,6 @@ class TabsWithCard(Window):
         scripts = self.row("lua-scripts")
         scripts.checked.set(False)
         scripts.ticked()
-        suite = self.row("edgetx-suite")
-        suite.checked.set(False)
-        suite.ticked()
         scripts.checked.set(True)
         scripts.ticked()
         self.app.choose_tab("Ethos")
@@ -132,7 +129,12 @@ class TabsWithCard(Window):
             self.app.install()
         self.app.choose_tab("EdgeTX")
         self.assertTrue(scripts.checked.get(), "the tick is kept")
-        self.assertFalse(suite.checked.get(), "and so is the untick")
+        ethos = self.row("ethos-suite")
+        self.app.choose_tab("Ethos")
+        ethos.checked.set(False)
+        ethos.ticked()
+        self.app.choose_tab("EdgeTX")
+        self.assertFalse(ethos.checked.get(), "and so is an untick on the other tab")
         self.assertEqual(str(self.app.install_button["state"]), "normal")
 
     def test_a_local_zip_is_taken_on_the_tab_of_the_card(self):

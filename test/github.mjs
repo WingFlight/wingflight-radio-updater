@@ -3,10 +3,9 @@ import { test } from "node:test";
 import { discoverOfficialAssets, downloadOfficialAsset, remoteCatalogue } from "../dist/app/github.js";
 import { policies } from "../dist/app/policies.js";
 import { sha256 } from "../dist/app/hash.js";
-import { zipFiles, suiteFiles, luaFiles, ethosFiles } from "./fixtures.mjs";
+import { zipFiles, luaFiles, ethosFiles } from "./fixtures.mjs";
 
 const samples = [
-  ["edgetx-suite", "rfsuite-radio-install-v1.0.0_en.zip", zipFiles(suiteFiles)],
   ["lua-scripts", "wingflight-lua-edgetx-1.0.0.zip", zipFiles(luaFiles)],
   ["ethos-suite", "wingflight-lua-ethos-suite-1.0.0-en.zip", zipFiles(ethosFiles)]
 ];
@@ -32,22 +31,22 @@ function mock(change = (row) => row) {
   return { calls, fetcher };
 }
 
-test("standalone discovers metadata from all three repositories and downloads only the selected ZIP", async () => {
+test("standalone discovers metadata from both repositories and downloads only the selected ZIP", async () => {
   const { calls, fetcher } = mock();
   const assets = await discoverOfficialAssets({ requireDigest: true, fetcher });
-  assert.equal(assets.length, 3);
-  assert.equal(calls.length, 3);
+  assert.equal(assets.length, 2);
+  assert.equal(calls.length, 2);
   assert(calls.every(({ url }) => url.startsWith("https://api.github.com/")));
   const catalog = remoteCatalogue(assets);
-  assert.equal(catalog.releases.length, 3);
+  assert.equal(catalog.releases.length, 2);
   const asset = assets.find((item) => item.packageId === "lua-scripts");
   const download = await downloadOfficialAsset(asset, fetcher);
   assert.equal(download.release.sha256, asset.digest);
-  assert.deepEqual(download.bytes, fixtures[1].bytes);
-  assert.equal(calls.length, 4);
-  assert.equal(calls[3].url, fixtures[1].release.assets[0].browser_download_url);
-  assert.equal(calls[3].options.credentials, "omit");
-  assert.equal(calls[3].options.headers, undefined);
+  assert.deepEqual(download.bytes, fixtures[0].bytes);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].url, fixtures[0].release.assets[0].browser_download_url);
+  assert.equal(calls[2].options.credentials, "omit");
+  assert.equal(calls[2].options.headers, undefined);
 });
 
 test("no-digest source is excluded and untrusted release URL is rejected", async () => {
@@ -74,7 +73,7 @@ test("a downloaded ZIP that differs from the published digest is rejected", asyn
 });
 
 test("every release with a digest is kept, newest test versions only, across listing pages", async () => {
-  const lua = fixtures[1];
+  const lua = fixtures[0];
   const at = (n) => new Date(Date.UTC(2026, 0, 1 + n)).toISOString();
   const release = (tag, n) => {
     const name = "wingflight-lua-edgetx-" + tag.split("/")[1] + ".zip";

@@ -1,5 +1,5 @@
 export type RadioSystem = "EdgeTX" | "Ethos";
-export type PackageId = "edgetx-suite" | "lua-scripts" | "ethos-suite";
+export type PackageId = "lua-scripts" | "ethos-suite";
 export type Channel = "release" | "candidate" | "snapshot" | "local";
 
 export interface PackagePolicy {

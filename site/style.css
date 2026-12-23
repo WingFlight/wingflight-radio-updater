@@ -1,6 +1,6 @@
 *{box-sizing:border-box}
 /* The Wingflight Configurator's light theme; standalone/theme.py holds the same values. */
-:root{color-scheme:light;--bg:#f1f2f3;--surface:#fff;--text:#131516;--muted:#545c64;--line:#e3e6e8;--border:#bcc2c7;--accent:#007cc7;--accent-dark:#0068a8;--soft:#e0f3ff;--danger:#c4291e;--warn:#8a5300;--success:#197040;--chrome:#202428;--chrome-fg:#dce1e5;--chrome-muted:#969fa6;--chrome-border:#373e43}
+:root{color-scheme:light;--bg:#f1f2f3;--surface:#fff;--text:#131516;--muted:#545c64;--line:#e3e6e8;--border:#bcc2c7;--accent:#d51a1a;--accent-dark:#b61616;--soft:#fdecec;--danger:#c4291e;--warn:#8a5300;--success:#197040;--chrome:#202428;--chrome-fg:#dce1e5;--chrome-muted:#969fa6;--chrome-border:#373e43}
 html{font-family:"Open Sans",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px;line-height:1.55;color:var(--text);background:var(--bg)}
 body{margin:0;min-height:100vh}
 .topbar{background:var(--chrome);color:#fff}
@@ -34,7 +34,6 @@ footer{padding:1rem 1.6rem;text-align:center;color:var(--muted);font-size:.8rem}
 .source-tabs{margin:-.5rem 0 .75rem}.source-tabs button{min-height:2.2rem}
 .local-found{white-space:pre-line;border-radius:8px;border:1px solid #b9d8d6;padding:.6rem .75rem;background:var(--soft);margin:.6rem 0;font-size:.88rem}.local-found.warning{border-color:#e3c48a;background:#fff7e6;color:#6b4a00}
 .release-notes{margin-top:.5rem;font-size:.86rem}.release-notes summary{cursor:pointer;color:var(--muted)}.notes-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:14rem;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:.6rem;background:#f5f8fa;font:0.8rem/1.45 ui-monospace,Consolas,monospace;margin:.45rem 0}.notes-links{margin:.2rem 0 0;font-size:.82rem}
-.card-advice{font-size:.86rem;color:var(--muted);margin:-.4rem 0 1rem}.card-advice.warning{border-radius:8px;border:1px solid #e7cf9f;background:#fff8e9;color:var(--warn);font-weight:600;padding:.6rem .75rem;margin-top:0}
 .action-bar[hidden]{display:none}.action-bar{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:.55rem .9rem;margin:0 0 1rem}.action-bar.busy{position:sticky;top:0;z-index:20;box-shadow:0 2px 10px rgba(0,0,0,.12)}.action-line{display:flex;align-items:center;gap:.8rem}.action-line p{flex:1;margin:.15rem 0;font-weight:600}.action-line button{flex:none;min-height:2rem}.action-line button[hidden]{display:none}.action-bar .current-file{margin:.2rem 0 0;font-size:.85rem}.action-bar .current-file:empty{display:none}.keep-open{margin:.35rem 0 0;font-size:.85rem;color:var(--warn)}.keep-open[hidden]{display:none}
 /* The steps of a running installation. The plain status line stays for screen readers and for a page without steps. */
 .run-head{display:none}.action-bar.steps .run-head{display:flex;flex:1;flex-wrap:wrap;justify-content:space-between;gap:.1rem .8rem}.action-bar.steps #progress-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.action-bar.steps>#progress,.action-bar.steps>#progress-file{display:none}

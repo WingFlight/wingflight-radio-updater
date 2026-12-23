@@ -77,7 +77,7 @@ class Steps(unittest.TestCase):
                         r"^restore entry SCRIPTS/TOOLS/wf\.lua: copied$", r"^Verifying installation: \d+ files \| \d+ ms$",
                         r"^Journal: phase complete", r"^Cleanup: \d+ temporary files$"):
             self.assertRegex(log, re.compile(pattern, re.M))
-        self.assertNotIn("rf2 settings", log, "no file contents")
+        self.assertNotIn("pilot settings", log, "no file contents")
 
 
 class DebugSwitch(unittest.TestCase):

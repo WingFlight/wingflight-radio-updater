@@ -252,31 +252,31 @@ class SettlingCard extends BrowserCardStore {
 }
 test("an installation on a card that refuses each file once after it was written completes", async () => {
   const { installPackage } = await import("../dist/app/transaction.js");
-  const { edgetxCard, localRelease, suiteFiles, zipFiles } = await import("./fixtures.mjs");
+  const { edgetxCard, localRelease, scriptsFiles, zipFiles } = await import("./fixtures.mjs");
   quick();
   const store = await edgetxCard(SettlingCard);
-  const archive = zipFiles(suiteFiles);
+  const archive = zipFiles(scriptsFiles);
   store.state.unsettled = 1;
-  await installPackage(store, localRelease("edgetx-suite", archive), archive);
-  assert.equal(await text(store, "SCRIPTS/RFSUITE/core/lib/feature.lua"), "new code");
+  await installPackage(store, localRelease("lua-scripts", archive), archive);
+  assert.equal(await text(store, "SCRIPTS/WF/MSP/feature.lua"), "new code");
   assert.equal(await store.kind("WFUPDATE"), null);
   assert.ok(store.state.failures > 0 && retries().length === store.state.failures, notes.join("\n"));
 });
 
 test("a file refused four times stops the installation; Resume finishes it", async () => {
   const { installPackage, resumeInstallation, pendingTransaction } = await import("../dist/app/transaction.js");
-  const { edgetxCard, localRelease, suiteFiles, zipFiles } = await import("./fixtures.mjs");
+  const { edgetxCard, localRelease, scriptsFiles, zipFiles } = await import("./fixtures.mjs");
   quick();
   const store = await edgetxCard(SettlingCard);
-  const archive = zipFiles(suiteFiles);
-  store.state.unsettled = 4; store.state.only = /^swash\.png$/i;
-  const files = { ...suiteFiles, "SCRIPTS/RFSUITE/core/app/gfx/swash.png": "image" };
+  const archive = zipFiles(scriptsFiles);
+  store.state.unsettled = 4; store.state.only = /^plane\.png$/i;
+  const files = { ...scriptsFiles, "SCRIPTS/WF/LCD/gfx/plane.png": "image" };
   const zip = zipFiles(files);
-  await assert.rejects(installPackage(store, localRelease("edgetx-suite", zip), zip), { name: "InvalidStateError" });
+  await assert.rejects(installPackage(store, localRelease("lua-scripts", zip), zip), { name: "InvalidStateError" });
   assert.ok(await pendingTransaction(store), "the journal is kept");
   store.state.unsettled = 0;
   await resumeInstallation(store, zip);
-  assert.equal(await text(store, "SCRIPTS/RFSUITE/core/app/gfx/swash.png"), "image");
+  assert.equal(await text(store, "SCRIPTS/WF/LCD/gfx/plane.png"), "image");
   assert.equal(await store.kind("WFUPDATE"), null);
   void archive;
 });

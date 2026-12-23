@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from core import CardStore, Catalogue, Installer, LocalZipError, detect_packages, policy_for_release, prepare, recognise, sha
+from core import Catalogue, Installer, LocalZipError, detect_packages, policy_for_release, prepare, recognise, sha
 from development import (Branch, SourceTree, build_archive, discover_branches,
                          discover_languages, download_and_build, examine_local_zip)
-from self_test import CATALOGUE, EDGE_CARD, ETHOS_CARD, FaultStore, populate
+from self_test import CATALOGUE, EDGE_CARD, FaultStore, populate
 
 SHA = "1234567890abcdef1234567890abcdef12345678"
 BRANCH = Branch("feature/test-branch", SHA)
@@ -19,33 +19,15 @@ LUA = {
     "src/SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0.1"',
     "src/SCRIPTS/WF/settings.lua": "new default",
 }
-RF1 = {
-    "src/SCRIPTS/TOOLS/rf.lua": "return 1",
-    "src/SCRIPTS/RF/ui.lua": "return 2",
-    "src/SOUNDS/en/d.wav": b"legacy sound",
-}
 ETHOS = {
-    "src/rfsuite/main.lua": 'local version = {major = 2, minor = 3, revision = 1, suffix = ""}',
-    "src/rfsuite/lib/build_info.lua": 'build_info.version = {major = 2, minor = 3, revision = 1, suffix = ""}',
-    "src/rfsuite/i18n/en.json": json.dumps({"foo": {"english": "Hello"}}),
-    "src/rfsuite/lib/code.lua": 'return "@i18n(foo)@", "@i18n(missing)@"',
-    "src/rfsuite/audio/en/beep.wav": b"tone",
+    "src/wfsuite/main.lua": 'local version = {major = 2, minor = 3, revision = 1, suffix = ""}',
+    "src/wfsuite/lib/build_info.lua": 'build_info.version = {major = 2, minor = 3, revision = 1, suffix = ""}',
+    "src/wfsuite/i18n/en.json": json.dumps({"foo": {"english": "Hello"}}),
+    "src/wfsuite/lib/code.lua": 'return "@i18n(foo)@", "@i18n(missing)@"',
+    "src/wfsuite/audio/en/beep.wav": b"tone",
 }
-EDGE = {
-    "src/main.lua": "return 'SCRIPTS/RFSUITE/core'",
-    "src/rfsuite/lib/paths.lua": 'return { core = "/SCRIPTS/RFSUITE/core" }',
-    "src/rfsuite/lib/version.lua": "M.MAJOR = 1\nM.MINOR = 0\nM.PATCH = 0",
-    "src/rfsuite/lib/system_locale.lua": 'local BAKED = "@i18n_language@"',
-    "src/rfsuite/i18n/init.lua": "return {}",
-    "src/rfsuite/i18n/en.lua": 'return {\n  foo = "Hello",\n}\n',
-    "src/rfsuite/lib/code.lua": 'return "@i18n(foo)@"',
-    "src/rfsuite/audio/en/default/evt/test.wav": b"audio",
-}
-
-
 def source_archive(package, files, commit=SHA):
-    prefix = {"lua-scripts": "wingflight-lua-edgetx", "edgetx-suite": "wingflight-lua-edgetx-suite",
-              "ethos-suite": "wingflight-lua-ethos-suite"}[package] + "-" + commit + "/"
+    prefix = {"lua-scripts": "wingflight-lua-edgetx", "ethos-suite": "wingflight-lua-ethos-suite"}[package] + "-" + commit + "/"
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, value in files.items():
@@ -61,16 +43,16 @@ class DevelopmentTests(unittest.TestCase):
         def response(url, _limit):
             if "/git/trees/" in url:
                 self.assertIn(SHA, url)
-                return json.dumps({"tree": [{"path": p, "type": "blob"} for p in EDGE], "truncated": False}).encode()
+                return json.dumps({"tree": [{"path": p, "type": "blob"} for p in ETHOS], "truncated": False}).encode()
             if "/branches?" in url:
                 return json.dumps([{"name": BRANCH.name, "commit": {"sha": SHA}},
                                    {"name": "master", "commit": {"sha": "a" * 40}}]).encode()
             return b'{"default_branch":"master"}'
         with patch("development.fetch", side_effect=response):
-            branches = discover_branches("edgetx-suite")
+            branches = discover_branches("ethos-suite")
             self.assertTrue(branches[0].default)
             self.assertEqual(branches[1], BRANCH)
-            self.assertEqual(discover_languages("edgetx-suite", BRANCH), ["en"])
+            self.assertEqual(discover_languages("ethos-suite", BRANCH), ["en"])
 
     def test_exact_commit_archive_and_traversal(self):
         with zipfile.ZipFile(io.BytesIO(source_archive("lua-scripts", LUA, "a" * 40))) as archive:
@@ -110,28 +92,8 @@ class DevelopmentTests(unittest.TestCase):
             store.fault = None
             installer.resume(repeated)
             self.assertIn(SHA[:12], recognise(store)["packages"]["lua-scripts"][0])
-            self.assertEqual(store.read("SCRIPTS/WF/settings.lua"), b"rf2 settings")
+            self.assertEqual(store.read("SCRIPTS/WF/settings.lua"), b"pilot settings")
             self.assertIsNone(installer.pending())
-
-    def test_rf1_policy_preserves_rf2_and_other_audio(self):
-        release, data = build_archive(self.policies, "lua-scripts", BRANCH, "all", source_archive("lua-scripts", RF1))
-        self.assertEqual(release["sourceBuild"]["layout"], "rf1")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            populate(root, dict(EDGE_CARD, **{"SCRIPTS/WF/wf.lua": "old RF2", "SOUNDS/en/custom.wav": "pilot"}))
-            store = CardStore(root)
-            Installer(self.policies, store).install(release, data)
-            self.assertEqual(store.read("SCRIPTS/WF/wf.lua"), b"old RF2")
-            self.assertEqual(store.read("SOUNDS/en/custom.wav"), b"pilot")
-            self.assertEqual(store.read("SCRIPTS/RF/ui.lua"), b"return 2")
-        # Exported as a local ZIP, its package is recognised by its provenance: the RF 1.x layout has
-        # none of the files the current Lua Scripts policy requires.
-        self.assertEqual(detect_packages(self.policies, [i.filename for i in zipfile.ZipFile(io.BytesIO(data)).infolist()]), [])
-        unchecked, check = examine_local_zip(self.policies, "EdgeTX", release["asset"], data, "")
-        self.assertEqual((unchecked, check), (dict(release, unverified=True), "unverified"))
-        malicious = dict(RF1, **{"src/SOUNDS/en/custom.wav": "unexpected"})
-        with self.assertRaisesRegex(ValueError, "permitted package layout"):
-            build_archive(self.policies, "lua-scripts", BRANCH, "all", source_archive("lua-scripts", malicious))
 
     def test_local_zip_entered_sha256_must_match(self):
         release, data = build_archive(self.policies, "lua-scripts", BRANCH, "all", source_archive("lua-scripts", LUA))
@@ -156,13 +118,22 @@ class DevelopmentTests(unittest.TestCase):
         self.assertIn(b'@i18n(missing)@', contents["scripts/wfsuite/lib/code.lua"])
         self.assertIn(SHA[:12].encode(), contents["scripts/wfsuite/lib/build_info.lua"])
 
-    def test_edge_translation_and_build_identity(self):
-        release, data = build_archive(self.policies, "edgetx-suite", BRANCH, "en", source_archive("edgetx-suite", EDGE))
+    def test_ethos_build_carries_the_wingflight_manifest(self):
+        release, data = build_archive(self.policies, "ethos-suite", BRANCH, "en", source_archive("ethos-suite", ETHOS))
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            manifest = json.loads(archive.read("ethos_lua_manifest.json"))
+            names = archive.namelist()
+        self.assertEqual((manifest["key"], manifest["folder"], manifest["files"]),
+                         ("org.wingflight.ethos-suite", "wfsuite", ["**"]))
+        self.assertEqual(detect_packages(self.policies, names), ["ethos-suite"])
+
+    def test_lua_scripts_build_names_its_commit(self):
+        release, data = build_archive(self.policies, "lua-scripts", BRANCH, "all", source_archive("lua-scripts", LUA))
+        self.assertEqual(release["sourceBuild"]["layout"], "wf")
+        self.assertTrue(release["version"].startswith("2.3.0.1-feature-test-branch-" + SHA[:12]), release["version"])
         _, contents, _ = prepare(policy_for_release(self.policies, release), release, data)
-        self.assertEqual(contents["SCRIPTS/RFSUITE/core/lib/code.lua"], b'return "Hello"')
-        self.assertEqual(contents["SCRIPTS/RFSUITE/core/lib/system_locale.lua"], b'local BAKED = "en"')
-        self.assertIn(SHA[:12].encode(), contents["SCRIPTS/RFSUITE/core/build.txt"])
-        self.assertIn("SOUNDS/rf/en/evt/test.wav", contents)
+        self.assertIn(release["version"].encode(), contents["SCRIPTS/WF/wf.lua"])
+        self.assertNotIn("SCRIPTS/WF/settings.lua", contents, "the pilot's settings are never installed over")
 
 
 if __name__ == "__main__":

@@ -13,11 +13,11 @@ import i18n
 from app import App, catalogue_path
 from core import CardStore, Catalogue, Installer, recognise
 from development import Branch, build_archive
-from self_test import EDGE_CARD, populate
+from self_test import EDGE_CARD, ETHOS_CARD, populate
 from test_development import LUA, SHA, source_archive
 
 MASTER = Branch("master", SHA, default=True)
-OTHER = Branch("RF-1.0.x", "b" * 40)
+OTHER = Branch("next", "b" * 40)
 ENTRIES = [(MASTER, "2026-12-01"), (OTHER, "")]
 
 
@@ -88,19 +88,25 @@ class DevelopmentVersions(unittest.TestCase):
         return self.app.log.get("1.0", "end")
 
     def test_entries_only_with_test_versions_after_the_releases(self):
+        # Wingflight has published snapshots only so far: a release is added, which the row offers alone.
+        snapshot = next(r for r in self.app.catalog.releases if r["packageId"] == "lua-scripts")
+        self.app.catalog.releases = self.app.catalog.releases + [dict(
+            snapshot, tag="release/0.0.45", version="0.0.45", channel="release",
+            asset="wingflight-lua-edgetx-0.0.45.zip", file="packages/lua-scripts/wingflight-lua-edgetx-0.0.45.zip")]
+        self.app.render()
         with patch("app.discover_version_entries", return_value=ENTRIES) as discover:
             self.assertNotIn("master (1234567, 2026-12-01)", self.row().versions["values"])
             self.tick_test_versions()
             self.settle(lambda: "lua-scripts" in self.app.development)
             values = list(self.row().versions["values"])
-            self.assertEqual(values[-2:], ["master (1234567, 2026-12-01)", "RF-1.0.x (bbbbbbb)"])
+            self.assertEqual(values[-2:], ["master (1234567, 2026-12-01)", "next (bbbbbbb)"])
             releases = self.row().visible
             self.assertEqual(len(values), len({r["tag"] for r in releases}) + 2, "the releases come first")
             self.app.include_test.set(False)
             self.app.toggle_test()
             self.assertNotIn("master (1234567, 2026-12-01)", self.row().versions["values"])
             self.tick_test_versions()
-            self.assertEqual(discover.call_count, 3, "looked up once per package, not again on every tick")
+            self.assertEqual(discover.call_count, 2, "looked up once per package, not again on every tick")
 
     def test_discovery_failure_is_logged_and_offers_nothing(self):
         with patch("app.discover_version_entries", side_effect=OSError("rate limit exceeded")):
@@ -120,10 +126,21 @@ class DevelopmentVersions(unittest.TestCase):
             self.assertFalse(self.app.busy, "the app stays usable while branches are looked up")
             self.settle(lambda: "lua-scripts" in self.app.development)
 
+    def ethos_card(self):
+        """The Ethos suite has languages, the Lua Scripts none: an Ethos card on the Ethos tab."""
+        card = tempfile.TemporaryDirectory()
+        self.addCleanup(card.cleanup)
+        populate(Path(card.name), ETHOS_CARD)
+        self.app.store = CardStore(card.name)
+        self.app.info = recognise(self.app.store)
+        self.app.choose_tab("Ethos")
+        self.app.render()
+
     def choose_master(self):
+        self.ethos_card()
         self.tick_test_versions()
-        self.settle(lambda: "lua-scripts" in self.app.development)
-        row = self.row("edgetx-suite")
+        self.settle(lambda: "ethos-suite" in self.app.development)
+        row = self.row("ethos-suite")
         row.versions.set("master (1234567, 2026-12-01)")
         row.versions.event_generate("<<ComboboxSelected>>")
         return row
@@ -145,8 +162,8 @@ class DevelopmentVersions(unittest.TestCase):
             self.choose_master()
             self.app.language.set("Deutsch")
             self.app.change_language()
-            self.settle(lambda: self.row("edgetx-suite").selected_development() is not None)
-            self.assertEqual(self.row("edgetx-suite").versions.get(), "master (1234567, 2026-12-01)")
+            self.settle(lambda: self.row("ethos-suite").selected_development() is not None)
+            self.assertEqual(self.row("ethos-suite").versions.get(), "master (1234567, 2026-12-01)")
 
     def choose_lua_master(self, build):
         self.tick_test_versions()
@@ -212,24 +229,27 @@ class DevelopmentVersions(unittest.TestCase):
             row.languages.set("de")
             row.languages.event_generate("<<ComboboxSelected>>")
             self.app.render()
-            self.assertEqual(self.row("edgetx-suite").selected_development()[1], "de")
+            self.assertEqual(self.row("ethos-suite").selected_development()[1], "de")
             self.app.language.set("Deutsch")
             self.app.change_language()
-            self.settle(lambda: self.row("edgetx-suite").selected_development() is not None)
-            self.assertEqual(self.row("edgetx-suite").selected_development()[1], "de")
+            self.settle(lambda: self.row("ethos-suite").selected_development() is not None)
+            self.assertEqual(self.row("ethos-suite").selected_development()[1], "de")
 
-    def test_a_package_the_catalogue_cannot_download_is_left_out_not_the_batch(self):
-        with patch("app.discover_version_entries", return_value=ENTRIES), patch("app.download_and_build", side_effect=self.builder()):
-            self.choose_lua_master(self.builder())
-            suite = self.row("edgetx-suite")
-            suite.checked.set(True)
-            suite.ticked()
-            self.assertIsNotNone(suite.selected())
-            with patch.object(self.app.catalog, "downloadable", return_value=False), \
-                    patch.object(self.app.catalog, "download", side_effect=AssertionError("not downloaded")):
-                self.app.install()
-                self.settle(lambda: SHA[:12] in (recognise(self.app.store)["packages"].get("lua-scripts") or ("",))[0])
-        self.assertIn("cannot be downloaded from this catalogue", self.log())
+    def test_a_package_the_catalogue_cannot_download_is_left_out(self):
+        # Wingflight has one package per radio system, so the batch beside it is empty here.
+        self.ethos_card()
+        with patch("app.discover_version_entries", return_value=[]):
+            self.tick_test_versions()  # the published snapshot is a test version
+            self.settle(lambda: "ethos-suite" in self.app.development)
+        suite = self.row("ethos-suite")
+        suite.checked.set(True)
+        suite.ticked()
+        self.assertIsNotNone(suite.selected())
+        with patch.object(self.app.catalog, "downloadable", return_value=False), \
+                patch.object(self.app.catalog, "download", side_effect=AssertionError("not downloaded")):
+            self.app.install()
+            self.settle(lambda: "cannot be downloaded from this catalogue" in self.log())
+        self.assertIsNone(Installer(self.app.catalog.policies, self.app.store).pending())
 
     def test_choosing_master_builds_and_installs_without_a_zip(self):
         source = source_archive("lua-scripts", LUA)
@@ -259,7 +279,7 @@ class DevelopmentVersions(unittest.TestCase):
                         and SHA[:12] in recognise(self.app.store)["packages"]["lua-scripts"][0])
         self.assertEqual(built, [("lua-scripts", MASTER, "all")], "the pinned commit, with the row's language")
         self.assertIsNone(Installer(self.app.catalog.policies, self.app.store).pending())
-        self.assertEqual(self.app.store.read("SCRIPTS/WF/settings.lua"), b"rf2 settings")
+        self.assertEqual(self.app.store.read("SCRIPTS/WF/settings.lua"), b"pilot settings")
         self.assertIn("Building master 1234567", self.log())
         self.assertIn("Verifying installation", self.log())
 

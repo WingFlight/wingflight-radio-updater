@@ -122,17 +122,6 @@ export class MovingCard extends MemoryCard {
   }
 }
 
-export const suiteFiles = {
-  "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 1\nM.MINOR = 0\nM.PATCH = 0\n",
-  "SCRIPTS/RFSUITE/core/lib/system_locale.lua": 'local BAKED = "en"',
-  "SCRIPTS/RFSUITE/core/lib/feature.lua": "new code",
-  "SCRIPTS/RFSUITE/user/preferences.ini": "package defaults",
-  "SCRIPTS/TOOLS/rfsuite.lua": 'loadScript("/SCRIPTS/RFSUITE/core/lib/feature.lua")',
-  "SCRIPTS/FUNCTIONS/rfsbg.lua": "new service",
-  "WIDGETS/rfsuite/main.lua": "new widget",
-  "SOUNDS/rf/beep.wav": "new sound",
-  "TEMPLATES/5.Wingflight/Wingflight.lua": "new template"
-};
 export const luaFiles = {
   "SCRIPTS/TOOLS/wf.lua": "new tool",
   "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.0"',
@@ -142,11 +131,22 @@ export const luaFiles = {
   "WIDGETS/WfStats/main.lua": "new widget",
   "WIDGETS/WfTool/main.lua": "new tool widget"
 };
+/** The Lua Scripts with a few more modules: the package most engine tests install. */
+export const scriptsFiles = { ...luaFiles, "SCRIPTS/WF/MSP/feature.lua": "new code", "SCRIPTS/WF/LCD/page.lua": "new page" };
 export const ethosFiles = {
-  "ethos_lua_manifest.json": JSON.stringify({ manifestVersion: 1, key: "org.wingflight.ethos-suite", folder: "rfsuite", files: ["**"] }),
+  "ethos_lua_manifest.json": JSON.stringify({ manifestVersion: 1, key: "org.wingflight.ethos-suite", folder: "wfsuite", files: ["**"] }),
   "main.lua": 'local version = {major = 1, minor = 0, revision = 0, suffix = ""}',
   "lib/code.lua": "new code",
   "audio/en/beep.wav": "new sound"
+};
+
+/** The layout the Wingflight Ethos packages are published in: the manifest at the ZIP root beside wfsuite/. */
+export const publishedEthosFiles = {
+  "ethos_lua_manifest.json": JSON.stringify({ manifestVersion: 1, name: "Wingflight Lua Ethos Suite", key: "org.wingflight.ethos-suite",
+    version: "1.0.0", folder: "wfsuite", files: ["wfsuite/**"] }),
+  "wfsuite/main.lua": 'local version = {major = 2, minor = 3, revision = 1, suffix = "1.0.0"}',
+  "wfsuite/lib/code.lua": "new code",
+  "wfsuite/audio/en/beep.wav": "new sound"
 };
 
 export async function edgetxCard(Card = MemoryCard) {
@@ -154,17 +154,11 @@ export async function edgetxCard(Card = MemoryCard) {
   await card.put("RADIO/radio.yml", "board: tx16smk3\nsemver: 2.12.6\n");
   await card.put("MODELS/model.yml", "pilot model");
   await card.put("SCRIPTS/TOOLS/other.lua", "other tool");
-  await card.put("SCRIPTS/TOOLS/rfsuite.lua", 'loadScript("/SCRIPTS/TOOLS/rfsuite-core/lib/feature.lua")');
-  await card.put("SCRIPTS/TOOLS/rfsuite.luac", "old bytecode");
-  await card.put("SCRIPTS/TOOLS/rfsuite-core/lib/version.lua", "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1");
-  await card.put("SCRIPTS/TOOLS/rfsuite-core/lib/obsolete.lua", "old code");
-  await card.put("SCRIPTS/TOOLS/rfsuite.user/preferences.ini", "old layout user data");
-  await card.put("SCRIPTS/RFSUITE/user/preferences.ini", "new layout user data");
   await card.put("SCRIPTS/WF/settings.lua", "pilot settings");
   await card.put("SCRIPTS/WF/old.lua", "obsolete");
   await card.put("SCRIPTS/TOOLS/wf.lua", "old tool");
   await card.put("WIDGETS/WfTool/main.luac", "old widget bytecode");
-  await card.put("SOUNDS/rf/custom.wav", "custom sound");
+  await card.put("SOUNDS/custom.wav", "custom sound");
   card.operations = [];
   return card;
 }
@@ -180,8 +174,8 @@ export async function ethosCard() {
   return card;
 }
 
-// The tree of a tester's EdgeTX card (a TX15 with RFSuite for EdgeTX in its current layout and the
-// Lua Scripts): 17 entries at the root, 8 in SCRIPTS/TOOLS, and sound folders several levels deep.
+// The tree of a tester's EdgeTX card (a TX15 with the Lua Scripts): 17 entries at the root, 8 in
+// SCRIPTS/TOOLS, and sound folders several levels deep.
 export const fieldCardFiles = {
   "RADIO/radio.yml": "board: tx15\nsemver: 2.12.6\n",
   "MODELS/model00.yml": "pilot model",
@@ -189,23 +183,18 @@ export const fieldCardFiles = {
   "THEMES/EdgeTX/theme.yml": "theme", "CROSSFIRE/crsf.bin": "crsf", "EEPROM/eeprom.bin": "eeprom",
   "FIRMWARE/fw.bin": "fw", "BACKUP/backup.bin": "backup", "DOCS/readme.txt": "docs",
   "edgetx.sdcard.version": "v2.12", "fonts.txt": "fonts",
-  "SCRIPTS/TOOLS/rfsuite.lua": 'chunk = loadScript("/SCRIPTS/RFSUITE/core/main.lua")',
-  "SCRIPTS/TOOLS/wf.lua": "rf2 tool",
+  "SCRIPTS/TOOLS/wf.lua": "wf tool",
   "SCRIPTS/TOOLS/other1.lua": "tool", "SCRIPTS/TOOLS/other2.lua": "tool", "SCRIPTS/TOOLS/other3.lua": "tool",
   "SCRIPTS/TOOLS/other4.lua": "tool", "SCRIPTS/TOOLS/other5.lua": "tool", "SCRIPTS/TOOLS/other6.lua": "tool",
-  "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 3\nM.PATCH = 1\n",
-  "SCRIPTS/RFSUITE/core/lib/system_locale.lua": 'local BAKED = "en"',
-  "SCRIPTS/RFSUITE/core/build.txt": "059fe7cd\n",
-  "SCRIPTS/RFSUITE/core/main.lua": "main",
-  "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0"',
-  "SCRIPTS/FUNCTIONS/rfsbg.lua": "bg", "SCRIPTS/MIXES/mix.lua": "mix", "SCRIPTS/TELEMETRY/telem.lua": "telem",
+  "SCRIPTS/TOOLS/other7.lua": "tool",
+  "SCRIPTS/WF/wf.lua": 'luaVersion = "0.0.46"',
+  "SCRIPTS/WF/settings.lua": "settings",
+  "SCRIPTS/FUNCTIONS/wfbg.lua": "bg", "SCRIPTS/MIXES/mix.lua": "mix", "SCRIPTS/TELEMETRY/telem.lua": "telem",
   "SCRIPTS/WIZARD/wizard.lua": "wizard",
-  "WIDGETS/rfsuite/app.lua": "widget", "WIDGETS/rfsuitesvc/app.lua": "service",
-  "TEMPLATES/5.Wingflight/Wingflight.yml": "template", "TEMPLATES/5.Wingflight/Wingflight.txt": "template",
-  "TEMPLATES/5.Wingflight/Wingflight.lua": "template", "TEMPLATES/5.Wingflight/about.txt": "about",
-  "SOUNDS/rf/multibeep.wav": "beep", "SOUNDS/rf/warn.wav": "warn", "SOUNDS/rf/beep.wav": "beep",
-  "SOUNDS/rf/en/stat/alerts/telemetrylost.wav": "alert", "SOUNDS/rf/en/stat/alerts/current.wav": "alert",
-  "SOUNDS/rf/en/stat/alerts/notfull.wav": "alert", "SOUNDS/rf/en/stat/alerts/esc.wav": "alert",
+  "WIDGETS/WfStats/main.lua": "widget", "WIDGETS/WfTool/main.lua": "tool widget",
+  "TEMPLATES/1.Wing/wing.yml": "template",
+  "SOUNDS/wf/multibeep.wav": "beep", "SOUNDS/wf/warn.wav": "warn", "SOUNDS/wf/beep.wav": "beep",
+  "SOUNDS/wf/en/stat/alerts/telemetrylost.wav": "alert", "SOUNDS/wf/en/stat/alerts/current.wav": "alert",
   "SOUNDS/en/system/hello.wav": "hello"
 };
 export const fieldEthosFiles = {

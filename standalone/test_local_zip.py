@@ -38,18 +38,22 @@ def published():
 
 
 # Named real releases, read when a catalogue sync has downloaded them.
-REAL = [("edgetx-suite", "packages/edgetx-suite/rfsuite-radio-install-v0.3.0_en.zip", "0.3.0"),
-        ("lua-scripts", "packages/lua-scripts/wingflight-lua-edgetx-2.3.0.zip", "2.3.0"),
-        ("ethos-suite", "packages/ethos-suite/wingflight-lua-ethos-suite-2.3.0-en.zip", "2.3.0")]
+# The Lua Scripts up to 0.0.46 name no version of their own (core.STALE_SCRIPTS_VERSION).
+REAL = [("lua-scripts", "packages/lua-scripts/wingflight-lua-edgetx-snapshot-0.0.46.zip", None),
+        ("ethos-suite", "packages/ethos-suite/wingflight-lua-ethos-suite-0.0.46-en.zip", "0.0.46")]
+
+
+def published_ethos_zip(key="org.wingflight.ethos-suite", files=("wfsuite/**",), folder="wfsuite"):
+    """The layout of the published Wingflight Ethos ZIPs: the manifest at the ZIP root, beside wfsuite/."""
+    manifest = '{"manifestVersion": 1, "key": "%s", "folder": "%s", "files": %s}' % (key, folder, str(list(files)).replace("'", '"'))
+    return archive(dict({"wfsuite/" + path: text for path, text in ETHOS.items()}, **{"ethos_lua_manifest.json": manifest}))
 
 
 class PackageVersion(unittest.TestCase):
     def test_each_package_type_names_its_version(self):
-        self.assertEqual(package_version("edgetx-suite", archive(dict(SUITE, **{
-            "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 3\nM.PATCH = 1"}))), "0.3.1")
         self.assertEqual(package_version("lua-scripts", archive(dict(LUA, **{
             "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0-RC3"'}))), "2.3.0-RC3")
-        for root in ("", "rfsuite/", "scripts/wfsuite/"):
+        for root in ("", "wfsuite/", "scripts/wfsuite/"):
             with self.subTest(root=root):
                 files = {root + path: text for path, text in ETHOS.items()}
                 files[root + "main.lua"] = 'major = 2\nminor = 3\nrevision = 1\nsuffix = "20260908"'
@@ -58,6 +62,11 @@ class PackageVersion(unittest.TestCase):
         # revision 0); such a suffix is the version.
         files = dict(ETHOS, **{"main.lua": 'version = {major = 2, minor = 3, revision = 0, suffix = "2.3.1-20260908"}'})
         self.assertEqual(package_version("ethos-suite", archive(files)), "2.3.1-20260908")
+        self.assertEqual(package_version("ethos-suite", published_ethos_zip()), "1.0.0")
+
+    def test_the_version_inherited_from_rotorflight_names_none(self):
+        self.assertIsNone(package_version("lua-scripts", archive(dict(LUA, **{"SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0"'}))))
+        self.assertEqual(package_version("lua-scripts", archive(dict(LUA, **{"SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0.1"'}))), "2.3.0.1")
 
     def test_the_real_releases_name_their_own_version(self):
         found = [(package, CATALOGUE.parent / file, version) for package, file, version in REAL if (CATALOGUE.parent / file).is_file()]
@@ -69,7 +78,6 @@ class PackageVersion(unittest.TestCase):
 
     def test_unreadable_versions_are_none(self):
         cases = {
-            "edgetx-suite": archive(dict(SUITE, **{"SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 1"})),
             "lua-scripts": archive(dict(LUA, **{"SCRIPTS/WF/wf.lua": "no version here"})),
             "ethos-suite": archive(dict(ETHOS, **{"main.lua": "return {}"})),
         }
@@ -107,10 +115,10 @@ class Examine(unittest.TestCase):
     def test_the_package_of_a_published_release_is_taken_from_the_catalogue_whatever_its_layout(self):
         # A published release is that release even where the layout alone would name another
         # package: the former Package select would have taken it as whatever the pilot picked there.
-        data = archive(SUITE)
+        data = ethos_zip("wfsuite/")
         listed = release_metadata(dict(self.published, tag="release/9.9.0", version="9.9.0", asset="wingflight-lua-edgetx-9.9.0.zip",
                                        file="packages/lua-scripts/wingflight-lua-edgetx-9.9.0.zip", size=len(data), sha256=sha(data)))
-        self.assertEqual(detect_packages(self.policies, names(data)), ["edgetx-suite"])
+        self.assertEqual(detect_packages(self.policies, names(data)), ["ethos-suite"])
         found, check = examine_local_zip(self.policies, "EdgeTX", "chosen.zip", data, "", [listed])
         self.assertEqual((found["packageId"], check), ("lua-scripts", "official"))
         # A published Ethos release on the EdgeTX tab is refused with the tab it belongs to.
@@ -121,13 +129,13 @@ class Examine(unittest.TestCase):
         self.refused("error.localOtherTab", "EdgeTX", ethos, releases=[release], name="Wingflight Suite for Ethos", system="Ethos")
 
     def test_the_package_is_detected_from_the_layout_of_a_zip_that_is_no_published_release(self):
-        # The case of a pilot who chose the Lua Scripts ZIP while the former Package select said RFSuite for EdgeTX.
+        # The case of a pilot who chose the Lua Scripts ZIP while the former Package select said another package.
         data = archive(dict(LUA, **{"SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0.1"'}))
         found, check = examine_local_zip(self.policies, "EdgeTX", "wingflight-lua-edgetx-2.3.0.1.zip", data, "", self.releases)
         self.assertEqual((found["packageId"], found["version"], check), ("lua-scripts", "2.3.0.1", "unverified"))
-        found, _ = examine_local_zip(self.policies, "EdgeTX", "suite.zip", archive(SUITE), "", self.releases)
-        self.assertEqual((found["packageId"], found["version"]), ("edgetx-suite", "1.0.0"))
-        for root in ("", "rfsuite/", "scripts/wfsuite/"):
+        found, _ = examine_local_zip(self.policies, "Ethos", "ethos.zip", published_ethos_zip(), "", self.releases)
+        self.assertEqual((found["packageId"], found["version"]), ("ethos-suite", "1.0.0"))
+        for root in ("", "wfsuite/", "scripts/wfsuite/"):
             with self.subTest(root=root):
                 found, _ = examine_local_zip(self.policies, "Ethos", "ethos.zip", ethos_zip(root), "", self.releases)
                 self.assertEqual((found["packageId"], found["version"]), ("ethos-suite", "1.0.0"))
@@ -139,11 +147,11 @@ class Examine(unittest.TestCase):
 
     def test_a_zip_that_is_no_known_package_or_more_than_one_is_refused_naming_what_was_found(self):
         self.refused("error.localUnknown", "EdgeTX", archive({"README.md": "x", "SCRIPTS/TOOLS/other.lua": "y"}),
-                     packages="RFSuite for EdgeTX, Wingflight Lua Scripts, Wingflight Suite for Ethos", found="README.md, SCRIPTS")
+                     packages="Wingflight Lua Scripts, Wingflight Suite for Ethos", found="README.md, SCRIPTS")
         self.refused("error.localUnknown", "EdgeTX", archive({"SCRIPTS/TOOLS/wf.lua": "tool"}))  # half of the Lua Scripts
-        self.refused("error.localUnknown", "Ethos", archive({"main.lua": "a", "rfsuite/main.lua": "b"}))  # two Ethos roots
-        self.refused("error.localAmbiguous", "EdgeTX", archive(dict(SUITE, **LUA)),
-                     packages="RFSuite for EdgeTX, Wingflight Lua Scripts")
+        self.refused("error.localUnknown", "Ethos", archive({"main.lua": "a", "wfsuite/main.lua": "b"}))  # two Ethos roots
+        self.refused("error.localAmbiguous", "EdgeTX", archive(dict(ETHOS, **LUA)),
+                     packages="Wingflight Lua Scripts, Wingflight Suite for Ethos")
         self.refused("error.localUnreadable", "EdgeTX", b"not a zip at all, long enough to be read")
 
     def test_the_real_releases_are_detected_as_their_own_package(self):
@@ -337,8 +345,8 @@ class LocalZipWindow(unittest.TestCase):
     def test_a_suite_zip_is_detected_and_installed(self):
         self.install(archive(SUITE), "")
         self.assertEqual(self.errors, [])
-        self.assertIn("RFSuite for EdgeTX 1.0.0", self.questions[0][0])
-        self.assertEqual(recognise(self.app.store)["packages"]["edgetx-suite"][0], "1.0.0")
+        self.assertIn("Wingflight Lua Scripts 1.0.0", self.questions[0][0])
+        self.assertEqual(recognise(self.app.store)["packages"]["lua-scripts"][0], "1.0.0")
 
     def test_an_ethos_zip_on_the_edgetx_tab_is_refused_with_the_tab_before_any_question(self):
         self.install(archive(ETHOS), "")

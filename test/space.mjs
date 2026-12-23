@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SpaceError } from "../dist/app/store.js";
 import { installPackage, pendingTransaction, resumeInstallation, spaceNeeded } from "../dist/app/transaction.js";
-import { edgetxCard, localRelease, MovingCard, suiteFiles, zipFiles } from "./fixtures.mjs";
+import { edgetxCard, localRelease, MovingCard, scriptsFiles, zipFiles } from "./fixtures.mjs";
 
-const suite = zipFiles(suiteFiles), release = localRelease("edgetx-suite", suite);
+const suite = zipFiles(scriptsFiles), release = localRelease("lua-scripts", suite);
 
 /** Chrome's answer to a write on a full card (its FILE_ERROR_NO_SPACE). */
 class FullCard extends MovingCard {
@@ -25,7 +25,7 @@ test("a full card names the space the whole installation needs, wherever the wri
     const tx = await pendingTransaction(card);
     assert.equal(tx.phase, phase);
     assert.equal(error.needed, spaceNeeded(tx));
-    assert.notEqual(await card.text("SCRIPTS/TOOLS/rfsuite.lua"), null, "the old version is still complete");
+    assert.notEqual(await card.text("SCRIPTS/TOOLS/wf.lua"), null, "the old version is still complete");
     const again = await resumeInstallation(card, suite).catch((reason) => reason);
     assert(again instanceof SpaceError, "a Resume says the same: " + again);
     card.full = null;
@@ -36,7 +36,7 @@ test("a full card names the space the whole installation needs, wherever the wri
 
 test("the space counts whole clusters, the entry files twice and unchanged files only as far as they may be replaced", () => {
   const file = (path, size) => ({ path, size, sha256: "0".repeat(64) });
-  const tx = { release, files: [file("SCRIPTS/TOOLS/rfsuite.lua", 1), ...Array.from({ length: 62 }, (_, i) => file("SCRIPTS/RFSUITE/core/" + i, 1))] };
+  const tx = { release, files: [file("SCRIPTS/TOOLS/wf.lua", 1), ...Array.from({ length: 62 }, (_, i) => file("SCRIPTS/WF/" + i, 1))] };
   assert.equal(spaceNeeded(tx), 2); // 64 clusters of 32 KiB
   tx.unchanged = tx.files.slice(1).map((record) => record.path);
   assert.equal(spaceNeeded(tx), 1);
@@ -46,8 +46,8 @@ test("the space counts whole clusters, the entry files twice and unchanged files
 
 test("where the browser copies instead of moving, the second copy is counted", async () => {
   // Large enough for the second copy to show in MB.
-  const big = zipFiles({ ...suiteFiles, ...Object.fromEntries(Array.from({ length: 64 }, (_, i) => ["SCRIPTS/RFSUITE/core/many/" + i + ".lua", "file " + i])) });
-  const bigRelease = localRelease("edgetx-suite", big);
+  const big = zipFiles({ ...scriptsFiles, ...Object.fromEntries(Array.from({ length: 64 }, (_, i) => ["SCRIPTS/WF/many/" + i + ".lua", "file " + i])) });
+  const bigRelease = localRelease("lua-scripts", big);
   const noMove = (card) => { card.canMove = () => false; };
   const moveFails = (card) => { card.move = async () => { throw new Error("NotSupportedError"); }; };
   for (const { where, prepare } of [{ where: "WFUPDATE/staging/", prepare: noMove }, { where: "WFUPDATE/reserve.bin", prepare: noMove },
@@ -71,7 +71,7 @@ test("where the browser copies instead of moving, the second copy is counted", a
   assert.equal(probed.needed, spaceNeeded(await pendingTransaction(moves)));
   // A card without the package is written straight: no second copy.
   const card = new FullCard(); await card.put("RADIO/radio.yml", "board: tx16smk3\nsemver: 2.12.6\n"); noMove(card);
-  card.full = (path) => path.startsWith("SCRIPTS/RFSUITE/");
+  card.full = (path) => path.startsWith("SCRIPTS/WF/");
   const error = await installPackage(card, bigRelease, big).catch((reason) => reason);
   assert.equal(error.needed, spaceNeeded(await pendingTransaction(card)));
 });

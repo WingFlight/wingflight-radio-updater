@@ -11,7 +11,7 @@ import { readZip } from "../dist/app/zip.js";
 import { UNKNOWN_VERSION, validateRelease } from "../dist/app/catalog.js";
 import { recognise } from "../dist/app/recognise.js";
 import { installPackage } from "../dist/app/transaction.js";
-import { edgetxCard, ethosFiles, luaFiles, suiteFiles, zipFiles } from "./fixtures.mjs";
+import { edgetxCard, ethosFiles, luaFiles, publishedEthosFiles, zipFiles } from "./fixtures.mjs";
 
 const dist = new URL("../dist/", import.meta.url);
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -25,18 +25,22 @@ const published = validateRelease({ packageId: "lua-scripts", tag: "release/9.8.
 const releases = [published];
 // Named real releases, read when a catalogue sync has downloaded them (not before `test:central` in CI).
 const real = [
-  { id: "edgetx-suite", file: "packages/edgetx-suite/rfsuite-radio-install-v0.3.0_en.zip", version: "0.3.0" },
-  { id: "lua-scripts", file: "packages/lua-scripts/wingflight-lua-edgetx-2.3.0.zip", version: "2.3.0" },
-  { id: "ethos-suite", file: "packages/ethos-suite/wingflight-lua-ethos-suite-2.3.0-en.zip", version: "2.3.0" }
+  // The 0.0.46 Lua Scripts still name the 2.3.0 they inherited from Rotorflight: no version.
+  { id: "lua-scripts", file: "packages/lua-scripts/wingflight-lua-edgetx-snapshot-0.0.46.zip", version: null },
+  { id: "ethos-suite", file: "packages/ethos-suite/wingflight-lua-ethos-suite-0.0.46-en.zip", version: "0.0.46" }
 ].filter((entry) => existsSync(new URL(entry.file, dist)));
 const refusal = (key, values) => (error) => error instanceof LocalZipError && error.key === key &&
   (!values || JSON.stringify(error.values) === JSON.stringify(values));
 const ethosZip = (root = "") => zipFiles(Object.fromEntries(Object.entries(ethosFiles).map(([path, text]) => [root + path, text])));
 
 test("the version is read from each package type as on a card", async () => {
-  assert.equal(await packageVersion("edgetx-suite", zipFiles({ ...suiteFiles, "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 3\nM.PATCH = 1" })), "0.3.1");
-  assert.equal(await packageVersion("lua-scripts", zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0-RC3"' })), "2.3.0-RC3");
-  for (const root of ["", "rfsuite/", "scripts/wfsuite/"]) {
+  assert.equal(await packageVersion("lua-scripts", zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "0.1.0-RC3"' })), "0.1.0-RC3");
+  // Up to 0.0.46 the Lua Scripts name the 2.3.0 they inherited from Rotorflight: no Wingflight version.
+  assert.equal(await packageVersion("lua-scripts", zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0"' })), null);
+  assert.equal(await packageVersion("lua-scripts", zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0.1"' })), "2.3.0.1");
+  // The published layout: the manifest at the ZIP root, the version in main.lua's suffix.
+  assert.equal(await packageVersion("ethos-suite", zipFiles(publishedEthosFiles)), "1.0.0");
+  for (const root of ["", "wfsuite/", "scripts/wfsuite/"]) {
     const files = Object.fromEntries(Object.entries(ethosFiles).map(([path, text]) => [root + path, text]));
     files[root + "main.lua"] = 'local version = {major = 2, minor = 3, revision = 1, suffix = "20260908"}';
     assert.equal(await packageVersion("ethos-suite", zipFiles(files)), "2.3.1-20260908", root || "ZIP root");
@@ -51,7 +55,6 @@ test("the real releases name their own version", { skip: real.length ? false : "
 });
 
 test("a package that names no readable version gives none", async () => {
-  assert.equal(await packageVersion("edgetx-suite", zipFiles({ ...suiteFiles, "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 1" })), null);
   assert.equal(await packageVersion("lua-scripts", zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": "no version" })), null);
   assert.equal(await packageVersion("ethos-suite", zipFiles({ ...ethosFiles, "main.lua": "return {}" })), null);
   assert.equal(await packageVersion("lua-scripts", new TextEncoder().encode("not a zip at all, long enough to be read")), null);
@@ -71,10 +74,10 @@ test("an empty SHA-256 and a published release is that release", async () => {
 test("the package of a published release is taken from the catalogue, whatever its layout", async () => {
   // A published release is that release even where the layout alone would name another package:
   // the former Package select would have taken it as whatever the pilot picked there.
-  const bytes = zipFiles(suiteFiles);
+  const bytes = ethosZip();
   const listed = validateRelease({ ...published, packageId: "lua-scripts", tag: "release/9.9.0", version: "9.9.0",
     asset: "wingflight-lua-edgetx-9.9.0.zip", file: "packages/lua-scripts/wingflight-lua-edgetx-9.9.0.zip", size: bytes.length, sha256: digest(bytes) });
-  assert.deepEqual(detectPackages(readZip(bytes).map((entry) => entry.name)), ["edgetx-suite"]);
+  assert.deepEqual(detectPackages(readZip(bytes).map((entry) => entry.name)), ["ethos-suite"]);
   const found = await examineLocalZip("EdgeTX", "chosen.zip", bytes, "", [listed]);
   assert.equal(found.check, "official");
   assert.equal(found.release.packageId, "lua-scripts");
@@ -87,12 +90,11 @@ test("the package of a published release is taken from the catalogue, whatever i
 });
 
 test("the package is detected from the layout of a ZIP that is no published release", async () => {
-  // The case of a pilot who chose the Lua Scripts ZIP while the former Package select said RFSuite for EdgeTX.
   const lua = await examineLocalZip("EdgeTX", "wingflight-lua-edgetx-2.3.0.1.zip", zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0.1"' }), "", releases);
   assert.deepEqual([lua.release.packageId, lua.release.version, lua.check], ["lua-scripts", "2.3.0.1", "unverified"]);
-  const suite = await examineLocalZip("EdgeTX", "suite.zip", zipFiles(suiteFiles), "", releases);
-  assert.deepEqual([suite.release.packageId, suite.release.version], ["edgetx-suite", "1.0.0"]);
-  for (const root of ["", "rfsuite/", "scripts/wfsuite/"]) {
+  const rootManifest = await examineLocalZip("Ethos", "wingflight-lua-ethos-suite-1.0.0-en.zip", zipFiles(publishedEthosFiles), "", releases);
+  assert.deepEqual([rootManifest.release.packageId, rootManifest.release.version], ["ethos-suite", "1.0.0"]);
+  for (const root of ["", "wfsuite/", "scripts/wfsuite/"]) {
     const ethos = await examineLocalZip("Ethos", "ethos.zip", ethosZip(root), "", releases);
     assert.deepEqual([ethos.release.packageId, ethos.release.version], ["ethos-suite", "1.0.0"], root || "ZIP root");
   }
@@ -113,15 +115,15 @@ test("a package of the other system is refused with the tab it belongs to", asyn
 
 test("a ZIP that is no known package, or more than one, is refused naming what was found", async () => {
   await assert.rejects(examineLocalZip("EdgeTX", "other.zip", zipFiles({ "README.md": "x", "SCRIPTS/TOOLS/other.lua": "y" }), "", releases),
-    refusal("error.localUnknown", { packages: "RFSuite for EdgeTX, Wingflight Lua Scripts, Wingflight Suite for Ethos", found: "README.md, SCRIPTS" }));
+    refusal("error.localUnknown", { packages: "Wingflight Lua Scripts, Wingflight Suite for Ethos", found: "README.md, SCRIPTS" }));
   // Half of the Lua Scripts' required files is not the Lua Scripts.
   await assert.rejects(examineLocalZip("EdgeTX", "half.zip", zipFiles({ "SCRIPTS/TOOLS/wf.lua": "tool" }), "", releases),
     refusal("error.localUnknown"));
   // Two Ethos package roots name no one root.
-  await assert.rejects(examineLocalZip("Ethos", "two.zip", zipFiles({ "main.lua": "a", "rfsuite/main.lua": "b" }), "", releases),
+  await assert.rejects(examineLocalZip("Ethos", "two.zip", zipFiles({ "main.lua": "a", "wfsuite/main.lua": "b" }), "", releases),
     refusal("error.localUnknown"));
-  await assert.rejects(examineLocalZip("EdgeTX", "both.zip", zipFiles({ ...suiteFiles, ...luaFiles }), "", releases),
-    refusal("error.localAmbiguous", { packages: "RFSuite for EdgeTX, Wingflight Lua Scripts" }));
+  await assert.rejects(examineLocalZip("EdgeTX", "both.zip", zipFiles({ ...ethosFiles, ...luaFiles }), "", releases),
+    refusal("error.localAmbiguous", { packages: "Wingflight Lua Scripts, Wingflight Suite for Ethos" }));
   await assert.rejects(examineLocalZip("EdgeTX", "text.zip", new TextEncoder().encode("not a zip at all, long enough to be read"), "", releases),
     refusal("error.localUnreadable"));
 });

@@ -4,8 +4,6 @@ import { Cancelled, inOperation, readText } from "./store.js";
 import { note } from "./trace.js";
 
 const edgetxFolders = ["IMAGES", "LOGS", "MODELS", "RADIO", "SCREENSHOTS", "SOUNDS", "TEMPLATES", "THEMES", "WIDGETS"];
-/** Where an EdgeTX suite keeps its core, newest layout first; each has lib/version.lua. */
-export const coreLayouts = ["SCRIPTS/RFSUITE/core", "SCRIPTS/TOOLS/rfsuite-core", "SCRIPTS/TOOLS/rfsuite"];
 const pick = (text: string | null, pattern: RegExp): string | null => text?.match(pattern)?.[1] ?? null;
 function version(text: string | null, patterns: RegExp[]): string | null {
   const parts = patterns.map((pattern) => pick(text, pattern));
@@ -13,15 +11,6 @@ function version(text: string | null, patterns: RegExp[]): string | null {
 }
 
 // The version a package names in its own files, read the same way from a card and from a ZIP.
-/** RFSuite for EdgeTX: `<layout>/lib/version.lua` (M.MAJOR, M.MINOR, M.PATCH). */
-export const suiteVersion = (versionLua: string | null) =>
-  version(versionLua, [/M\.MAJOR\s*=\s*(\d+)/, /M\.MINOR\s*=\s*(\d+)/, /M\.PATCH\s*=\s*(\d+)/]);
-/** A suite built from source has a plain number in lib/version.lua; build.txt ("<16 hex digits>-<version>")
- * names the build behind it, for example 0.3.1-master-0123456789ab. Any other build.txt changes nothing. */
-function suiteBuildVersion(plain: string | null, build: string | null): string | null {
-  const named = pick(build, /^[0-9a-f]{16}-([0-9][0-9A-Za-z.-]{0,80})$/);
-  return plain && named?.startsWith(plain + "-") ? named : plain;
-}
 /** Wingflight Suite for Ethos: scripts/wfsuite/main.lua (major, minor, revision and an optional suffix).
  * The published releases write the whole version into the suffix (suffix = "2.3.1-20260908"
  * beside revision = 0); a suffix that is a version of its own is the version. 2.1 and the first
@@ -32,9 +21,12 @@ export function ethosVersion(mainLua: string | null): { version: string | null; 
   if (plain && suffix && /^\d+\.\d+/.test(suffix)) return { version: suffix, suffix };
   return { version: plain ? plain + (suffix ? (suffix.startsWith("-") ? suffix : "-" + suffix) : "") : pick(mainLua, /config\.Version\s*=\s*"([^"]+)"/), suffix };
 }
-/** Wingflight Lua Scripts: SCRIPTS/WF/wf.lua (luaVersion), up to 2.2.0 SCRIPTS/WF/ui.lua (LUA_VERSION). */
-export const scriptsVersion = (rf2Lua: string | null, uiLua: string | null = null) =>
-  pick(rf2Lua, /luaVersion\s*=\s*"([^"]+)"/) ?? pick(uiLua, /LUA_VERSION\s*=\s*"([^"]+)"/);
+/** Wingflight Lua Scripts: SCRIPTS/WF/wf.lua (luaVersion). Packages up to 0.0.46 carry the "2.3.0" they
+ * inherited from Rotorflight, which names no Wingflight version: it counts as none. */
+export const scriptsVersion = (wfLua: string | null) => {
+  const found = pick(wfLua, /luaVersion\s*=\s*"([^"]+)"/);
+  return found === "2.3.0" ? null : found;
+};
 /** Stands for the text of a version file that is there and cannot be read; no pattern finds a version in it. */
 const UNREADABLE = "\0";
 /** What a recognition knows from the folders it listed: the card root always, then SCRIPTS and
@@ -149,42 +141,12 @@ async function identifyCard(card: CardView): Promise<CardInfo> {
 async function recogniseCard(card: CardView): Promise<CardInfo> {
   const result = await identifyCard(card);
   if (result.system === "EdgeTX") {
-    // SCRIPTS and SCRIPTS/TOOLS are listed once: they say which of the layouts, the entry and the
-    // Lua Scripts are there at all, so none of them is looked up as a file and as a folder.
+    // SCRIPTS is listed once: it says whether the Lua Scripts are there at all.
     await card.list("SCRIPTS");
-    await card.list("SCRIPTS/TOOLS");
-    const entry = await card.evidence("SCRIPTS/TOOLS/rfsuite.lua");
-    const layouts: InstalledPackage[] = [];
-    for (const layout of coreLayouts) {
-      // Older layouts are still read where they are there: the entry may start one of them, and
-      // the others are named as previous code. SCRIPTS/RFSUITE/core is not covered by a listing:
-      // its version file is read directly, and the folder looked up only when that is missing.
-      const here = card.known(layout);
-      if (here === null || here === "file") continue;
-      const info = await card.evidence(layout + "/lib/version.lua");
-      if (info === null) {
-        if (here === "directory" || await card.has(layout, "directory")) result.leftovers.push(layout);
-        continue;
-      }
-      const stamp = await card.evidence(layout + "/build.txt"), locale = await card.evidence(layout + "/lib/system_locale.lua");
-      const build = stamp === UNREADABLE ? null : stamp?.trim() || null;
-      layouts.push({ id: "edgetx-suite", layout,
-        version: suiteBuildVersion(suiteVersion(info), build),
-        language: pick(locale, /local BAKED\s*=\s*"([\w-]+)"/),
-        build, ...(stamp === UNREADABLE || locale === UNREADABLE ? { uncertain: true as const } : {}) });
-    }
-    const active = layouts.find((installed) => entry?.toLowerCase().includes(key(installed.layout!))) ?? layouts[0];
-    if (active) {
-      if (entry === UNREADABLE && layouts.length > 1) active.uncertain = true;
-      result.packages.push(active);
-      for (const inactive of layouts) if (inactive !== active) result.leftovers.push(inactive.layout!);
-    }
     if (await card.has("SCRIPTS/WF", "directory")) {
-      const rf2 = await card.evidence("SCRIPTS/WF/wf.lua");
-      // Only a card whose wf.lua names no version is asked for the older file; not one whose wf.lua cannot be read.
-      const ui = rf2 !== UNREADABLE && scriptsVersion(rf2) === null ? await card.evidence("SCRIPTS/WF/ui.lua") : null;
-      // An wf.lua is the package's; a ui.lua alone only if it names the package's version.
-      if (rf2 !== null || scriptsVersion(null, ui) !== null) result.packages.push({ id: "lua-scripts", version: scriptsVersion(rf2, ui), language: "all", build: null });
+      const wf = await card.evidence("SCRIPTS/WF/wf.lua");
+      // A wf.lua is the package's; a SCRIPTS/WF without one is named as left over.
+      if (wf !== null) result.packages.push({ id: "lua-scripts", version: scriptsVersion(wf), language: "all", build: null });
       else result.leftovers.push("SCRIPTS/WF");
     }
   } else if (result.system === "Ethos") {
