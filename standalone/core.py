@@ -25,7 +25,7 @@ MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_FILES = 20_000
 MAX_EXPANDED = 256 * 1024 * 1024
 MAX_STATE = 8 * 1024 * 1024
-WORKSPACE = "RFUPDATE"
+WORKSPACE = "WFUPDATE"
 STATE = f"{WORKSPACE}/transaction.json"
 STAGING = f"{WORKSPACE}/staging"
 RESERVE = f"{WORKSPACE}/reserve.bin"
@@ -340,14 +340,14 @@ def match_asset(package, tag, asset):
         return None
     version = match[2]
     if package == "lua-scripts":
-        prefix = "rotorflight-lua-scripts-" + ("snapshot-" if tag.startswith("snapshot/") else "")
+        prefix = "wingflight-lua-edgetx-" + ("snapshot-" if tag.startswith("snapshot/") else "")
         return (version, "all") if asset == prefix + version + ".zip" else None
     if package == "edgetx-suite":
         prefix = f"rfsuite-radio-install-v{version}_"
-    elif asset.startswith("rotorflight-lua-ethos-suite-lite-"):
-        prefix = f"rotorflight-lua-ethos-suite-lite-{version}-"
+    elif asset.startswith("wingflight-lua-ethos-suite-lite-"):
+        prefix = f"wingflight-lua-ethos-suite-lite-{version}-"
     else:
-        prefix = f"rotorflight-lua-ethos-suite-{version}-"
+        prefix = f"wingflight-lua-ethos-suite-{version}-"
     if asset.startswith(prefix) and asset.endswith(".zip"):
         language = asset[len(prefix):-4]
         if re.fullmatch(r"[a-z]{2}(?:-[a-z]{2})?", language):
@@ -371,7 +371,7 @@ def validate_source_build(package, value):
     if (not isinstance(value, dict) or value.get("format") != 1
             or value.get("layout") not in DEVELOPMENT_LAYOUTS.get(package, ())
             or not isinstance(value.get("repository"), str)
-            or not re.fullmatch(r"rotorflight/[a-z0-9-]+", value["repository"])
+            or not re.fullmatch(r"WingFlight/[a-z0-9-]+", value["repository"])
             or not isinstance(value.get("branch"), str) or not 1 <= len(value["branch"]) <= 255
             or re.search(r"[\x00-\x1f\x7f]", value["branch"])
             or not isinstance(value.get("commit"), str) or not re.fullmatch(r"[0-9a-f]{40}", value["commit"])
@@ -408,7 +408,7 @@ def policy_for_release(policies, release):
                     requiredFiles=["SCRIPTS/TOOLS/rf.lua", "SCRIPTS/RF/ui.lua"],
                     mergeFiles=["SOUNDS/en/d.wav", "SOUNDS/en/dsetpt.wav", "SOUNDS/en/i.wav", "SOUNDS/en/p.wav"])
     if metadata["layout"] == "rf2-legacy":
-        return dict(policy, requiredFiles=["SCRIPTS/TOOLS/rf2.lua", "SCRIPTS/RF2/ui.lua"])
+        return dict(policy, requiredFiles=["SCRIPTS/TOOLS/wf.lua", "SCRIPTS/WF/ui.lua"])
     return policy
 
 def release_metadata(row):
@@ -636,7 +636,7 @@ class Catalogue:
 
 
 def fetch(url, limit, timeout=20):
-    request = Request(url, headers={"User-Agent": "Rotorflight-Updater", "Accept": "application/vnd.github+json"})
+    request = Request(url, headers={"User-Agent": "Wingflight-Updater", "Accept": "application/vnd.github+json"})
     token = os.environ.get("GITHUB_TOKEN")
     if token and urlsplit(url).scheme == "https" and urlsplit(url).hostname == "api.github.com":
         # Only set by the CI, whose shared runners hit the anonymous rate limit. An
@@ -730,13 +730,13 @@ def official_release(releases, data):
 
 def find_ethos_root(names):
     """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", rfsuite/ or
-    scripts/rfsuite/; None when there is none or more than one."""
-    roots = [root for root in ("", "rfsuite/", "scripts/rfsuite/") if root + "main.lua" in names]
+    scripts/wfsuite/; None when there is none or more than one."""
+    roots = [root for root in ("", "rfsuite/", "scripts/wfsuite/") if root + "main.lua" in names]
     return roots[0] if len(roots) == 1 else None
 
 
 def ethos_root(names):
-    """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", rfsuite/ or scripts/rfsuite/."""
+    """The one folder of an Ethos ZIP that holds main.lua (names lower case): "", rfsuite/ or scripts/wfsuite/."""
     root = find_ethos_root(names)
     if root is None:
         raise ValueError("Ethos ZIP must contain a single recognised package root.")
@@ -746,7 +746,7 @@ def ethos_root(names):
 def detect_packages(policies, paths):
     """The packages a ZIP's layout matches: those whose required files it holds, after the same
     root folder normalisation the installer applies to that package (an Ethos ZIP's package root
-    becomes scripts/rfsuite/). The same rule as the web page (src/policies.ts detectPackages)."""
+    becomes scripts/wfsuite/). The same rule as the web page (src/policies.ts detectPackages)."""
     names = {path.lower() for path in paths}
     found = []
     for package, policy in policies.items():
@@ -755,7 +755,7 @@ def detect_packages(policies, paths):
             root = find_ethos_root(names)
             if root is None:
                 continue
-            present = {"scripts/rfsuite/" + name[len(root):] for name in names if name.startswith(root)}
+            present = {"scripts/wfsuite/" + name[len(root):] for name in names if name.startswith(root)}
         if all(required.lower() in present for required in policy["requiredFiles"]):
             found.append(package)
     return found
@@ -778,7 +778,7 @@ def package_version(package, data):
                 layouts = [layout for layout in CORE_LAYOUTS if (layout + "/lib/version.lua").lower() in entries]
                 found = suite_version(text(layouts[0] + "/lib/version.lua")) if len(layouts) == 1 else None
             elif package == "lua-scripts":
-                found = scripts_version(text("SCRIPTS/RF2/rf2.lua"), text("SCRIPTS/RF2/ui.lua"))
+                found = scripts_version(text("SCRIPTS/WF/wf.lua"), text("SCRIPTS/WF/ui.lua"))
             else:
                 found = ethos_version(text(ethos_root(set(entries)) + "main.lua"))
     except (zipfile.BadZipFile, zlib.error, ValueError, OSError, RuntimeError, NotImplementedError):
@@ -818,12 +818,12 @@ def prepare(policy, release, data):
                     raise ValueError("Files outside the Ethos package root.")
                 if name.lower() == prefix + "ethos_lua_manifest.json":
                     manifest = json.loads(archive.read(item))
-                    if (manifest.get("manifestVersion") != 1 or manifest.get("key") != "org.rotorflight.ethos-suite"
+                    if (manifest.get("manifestVersion") != 1 or manifest.get("key") != "org.wingflight.ethos-suite"
                             or manifest.get("folder") != "rfsuite" or manifest.get("files") != ["**"]):
                         raise ValueError("Unsupported Ethos package manifest.")
         selected, protected_count = [], 0
         for name, item in files:
-            path = "scripts/rfsuite/" + name[len(prefix):] if policy["id"] == "ethos-suite" else name
+            path = "scripts/wfsuite/" + name[len(prefix):] if policy["id"] == "ethos-suite" else name
             if protected(policy, path):
                 protected_count += 1
             else:
@@ -837,7 +837,7 @@ def prepare(policy, release, data):
         return records, contents, protected_count
 
 
-TREES = ("rfupdate/staging", "rfupdate/native-writes")  # the only trees removed recursively
+TREES = ("wfupdate/staging", "wfupdate/native-writes")  # the only trees removed recursively
 
 
 class SourceMissing(ValueError):
@@ -1142,12 +1142,12 @@ def suite_version(version_lua):
 
 
 def scripts_version(rf2_lua, ui_lua=None):
-    """Rotorflight Lua Scripts: SCRIPTS/RF2/rf2.lua (luaVersion), older ones SCRIPTS/RF2/ui.lua (LUA_VERSION)."""
+    """Wingflight Lua Scripts: SCRIPTS/WF/wf.lua (luaVersion), older ones SCRIPTS/WF/ui.lua (LUA_VERSION)."""
     return _value(rf2_lua, r'luaVersion\s*=\s*"([^"]+)"') or _value(ui_lua, r'LUA_VERSION\s*=\s*"([^"]+)"')
 
 
 def ethos_version(main_lua):
-    """RFSuite for Ethos: scripts/rfsuite/main.lua (major, minor, revision and a suffix; else config.Version).
+    """Wingflight Suite for Ethos: scripts/wfsuite/main.lua (major, minor, revision and a suffix; else config.Version).
     The published releases write the whole version into the suffix (suffix = "2.3.1-20260908" beside
     revision = 0); a suffix that is a version of its own is the version."""
     parts = [_value(main_lua, rf"\b{k}\s*=\s*(\d+)") for k in ("major", "minor", "revision")]
@@ -1318,20 +1318,20 @@ def recognise(store, stop=None):
             packages["edgetx-suite"] = selected[1:]
             if selected[0] in unread or (entry == UNREADABLE and len(candidates) > 1):
                 uncertain.add("edgetx-suite")
-        rf2 = card.kind("SCRIPTS/RF2") == "directory"
-        scripts_text = card.evidence("SCRIPTS/RF2/rf2.lua") if rf2 else None
-        # Only a card whose rf2.lua names no version is asked for the older file; not one whose rf2.lua cannot be read.
-        legacy_text = card.evidence("SCRIPTS/RF2/ui.lua") if rf2 and scripts_text != UNREADABLE and not scripts_version(scripts_text) else None
-        # An rf2.lua is the package's; a ui.lua alone only if it names the package's version.
+        rf2 = card.kind("SCRIPTS/WF") == "directory"
+        scripts_text = card.evidence("SCRIPTS/WF/wf.lua") if rf2 else None
+        # Only a card whose wf.lua names no version is asked for the older file; not one whose wf.lua cannot be read.
+        legacy_text = card.evidence("SCRIPTS/WF/ui.lua") if rf2 and scripts_text != UNREADABLE and not scripts_version(scripts_text) else None
+        # An wf.lua is the package's; a ui.lua alone only if it names the package's version.
         if scripts_text is not None or scripts_version(None, legacy_text):
             packages["lua-scripts"] = (scripts_version(scripts_text, legacy_text) or "unknown", "all")
         elif card.kind("SCRIPTS/TOOLS/rf.lua") == "file":
             packages["lua-scripts"] = ("RF 1.x", "all")
     if system == "Ethos":
         card.list("scripts")
-        main = card.evidence("scripts/rfsuite/main.lua")
+        main = card.evidence("scripts/wfsuite/main.lua")
         if main is not None:
-            audio = card.names("scripts/rfsuite/audio")
+            audio = card.names("scripts/wfsuite/audio")
             if audio is None:
                 uncertain.add("ethos-suite")
             languages = [name for name, kind in audio or ()
@@ -1342,15 +1342,15 @@ def recognise(store, stop=None):
     # Only recognised build records may override the displayed installed label.
     roots = {
         "edgetx-suite": [selected[0]] if system == "EdgeTX" and candidates else [],
-        "lua-scripts": ["SCRIPTS/RF2", "SCRIPTS/RF"] if system == "EdgeTX" else [],
-        "ethos-suite": ["scripts/rfsuite"] if system == "Ethos" else [],
+        "lua-scripts": ["SCRIPTS/WF", "SCRIPTS/RF"] if system == "EdgeTX" else [],
+        "ethos-suite": ["scripts/wfsuite"] if system == "Ethos" else [],
     }
     for package, directories in roots.items():
         labels = []
         for directory in directories:
             if card.known(directory) in (None, "file"):
                 continue
-            record = card.evidence(directory + "/rotorflight-build.json")
+            record = card.evidence(directory + "/wingflight-build.json")
             if record == UNREADABLE and package in packages:
                 uncertain.add(package)
             if not record:
@@ -1421,7 +1421,7 @@ class Installer:
         if kind is None:
             return None
         if kind != "directory":
-            raise ValueError("The card already contains a file named RFUPDATE.")
+            raise ValueError("The card already contains a file named WFUPDATE.")
         state = self.store.read(STATE)
         if state is None:
             entries = self.store.list(WORKSPACE)
@@ -1432,7 +1432,7 @@ class Installer:
             if (entries == [("native-writes", "directory")]
                     and all(kind == "file" for _, kind in self.store.list(SCRATCH))):
                 return None
-            raise ValueError("Unrecognised RFUPDATE folder. Leave it intact.")
+            raise ValueError("Unrecognised WFUPDATE folder. Leave it intact.")
         if len(state) > MAX_STATE:
             raise ValueError("Updater state exceeds its size limit.")
         return self.validate_tx(json.loads(state))
@@ -1636,7 +1636,7 @@ class Installer:
             self.store.remove(path)
         self.store.remove(RESERVE)  # written by older versions of the web page
         if any(name.lower() not in ("transaction.json", "transaction.json.crswap") for name, _ in self.store.list(WORKSPACE)):
-            raise ValueError("Unexpected files remain in RFUPDATE; inspect them before clearing.")
+            raise ValueError("Unexpected files remain in WFUPDATE; inspect them before clearing.")
         self.store.remove(STATE + ".crswap")
         self.store.remove(STATE)
         if not self.store.list(WORKSPACE):

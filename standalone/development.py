@@ -27,11 +27,11 @@ MAX_SOURCE_EXPANDED = 512 * 1024 * 1024
 COMMIT = re.compile(r"[0-9a-f]{40}")
 LOCALE = re.compile(r"[a-z]{2}(?:-[a-z]{2})?")
 TEXT_EXTENSIONS = (".lua", ".ts", ".tsx", ".js", ".jsx", ".json", ".md", ".txt")
-PROVENANCE = "rotorflight-build.json"
+PROVENANCE = "wingflight-build.json"
 OFFICIAL = {
-    "edgetx-suite": "rotorflight/rotorflight-lua-edgetx-suite",
-    "lua-scripts": "rotorflight/rotorflight-lua-scripts",
-    "ethos-suite": "rotorflight/rotorflight-lua-ethos-suite",
+    "edgetx-suite": "wingflight/wingflight-lua-edgetx-suite",
+    "lua-scripts": "WingFlight/wingflight-lua-edgetx",
+    "ethos-suite": "WingFlight/wingflight-lua-ethos-suite",
 }
 VERSION_TABLE = re.compile(
     r'(version\s*=\s*\{[^}]*major\s*=\s*(\d+)\s*,\s*minor\s*=\s*(\d+)\s*,\s*'
@@ -180,15 +180,15 @@ def layout_from_names(package, names):
             return "edgetx-suite", "src/rfsuite"
     elif package == "lua-scripts":
         for prefix in ("src/", ""):
-            if prefix + "SCRIPTS/TOOLS/rf2.lua" in names:
-                if prefix + "SCRIPTS/RF2/rf2.lua" in names:
+            if prefix + "SCRIPTS/TOOLS/wf.lua" in names:
+                if prefix + "SCRIPTS/WF/wf.lua" in names:
                     return "rf2", prefix
-                if prefix + "SCRIPTS/RF2/ui.lua" in names:
+                if prefix + "SCRIPTS/WF/ui.lua" in names:
                     return "rf2-legacy", prefix
             if {prefix + "SCRIPTS/TOOLS/rf.lua", prefix + "SCRIPTS/RF/ui.lua"} <= names:
                 return "rf1", prefix
     elif package == "ethos-suite":
-        for prefix in ("src/rfsuite", "scripts/rfsuite", "rfsuite"):
+        for prefix in ("src/rfsuite", "scripts/wfsuite", "rfsuite"):
             if prefix + "/main.lua" in names:
                 modern = prefix + "/i18n/en.json" in names or (prefix == "src/rfsuite" and "bin/i18n/json/en.json" in names)
                 return ("ethos-source" if modern else "ethos-legacy"), prefix
@@ -466,8 +466,8 @@ def build_lua_scripts(tree, branch, layout, root):
         # branch/commit is recorded in its owned directory, while the RF2
         # package, if installed concurrently, remains untouched.
         return files, identity("1.0", branch), "SCRIPTS/RF"
-    core = "SCRIPTS/RF2"
-    candidates = ((core + "/rf2.lua", r'(luaVersion\s*=\s*")([^"]+)(")'),
+    core = "SCRIPTS/WF"
+    candidates = ((core + "/wf.lua", r'(luaVersion\s*=\s*")([^"]+)(")'),
                   (core + "/ui.lua", r'(LUA_VERSION\s*=\s*")([^"]+)(")'))
     base = None
     for path, pattern in candidates:
@@ -559,8 +559,8 @@ def build_ethos(tree, branch, layout, root, language):
         elif not any(path.startswith("audio/en/") for path in files):
             raise ValueError("The source branch lacks the required Ethos sound pack.")
         files["ethos_lua_manifest.json"] = json_bytes({
-            "manifestVersion": 1, "name": "Rotorflight Lua Ethos Suite",
-            "key": "org.rotorflight.ethos-suite", "version": base, "folder": "rfsuite",
+            "manifestVersion": 1, "name": "Wingflight Lua Ethos Suite",
+            "key": "org.wingflight.ethos-suite", "version": base, "folder": "rfsuite",
             "files": ["**"]})
     return files, version, "", unresolved
 
@@ -623,10 +623,10 @@ def download_and_build(policies, package, branch, language, progress=lambda *_: 
     if policies[package]["repository"] != repo:
         raise ValueError("Development repository differs from the reviewed policy.")
     url = f"https://codeload.github.com/{repo}/zip/{branch.commit}"
-    with tempfile.TemporaryDirectory(prefix="rotorflight-source-") as directory:
+    with tempfile.TemporaryDirectory(prefix="wingflight-source-") as directory:
         path = Path(directory) / "source.zip"
         progress("Downloading selected source commit", 0, 0, branch.commit[:12])
-        request = Request(url, headers={"User-Agent": "Rotorflight-Updater"})
+        request = Request(url, headers={"User-Agent": "Wingflight-Updater"})
 
         def download():
             with urlopen(request, timeout=120) as response, path.open("wb") as target:
@@ -667,8 +667,8 @@ def top_level(paths):
 # Where an exported development ZIP keeps its provenance, per package.
 DEVELOPMENT_ROOTS = {
     "edgetx-suite": ("SCRIPTS/RFSUITE/core/", "SCRIPTS/TOOLS/rfsuite-core/"),
-    "lua-scripts": ("SCRIPTS/RF2/", "SCRIPTS/RF/"),
-    "ethos-suite": ("", "rfsuite/", "scripts/rfsuite/"),
+    "lua-scripts": ("SCRIPTS/WF/", "SCRIPTS/RF/"),
+    "ethos-suite": ("", "rfsuite/", "scripts/wfsuite/"),
 }
 
 

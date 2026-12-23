@@ -99,9 +99,9 @@ export class MemoryCard {
 
 // A card that can rename a file into place, as Chromium's FileSystemHandle.move() does.
 export class MovingCard extends MemoryCard {
-  probed = null; // the size of the last space probe (RFUPDATE/reserve.bin)
+  probed = null; // the size of the last space probe (WFUPDATE/reserve.bin)
   async write(path, bytes) {
-    if (path === "RFUPDATE/reserve.bin") this.probed = bytes.length;
+    if (path === "WFUPDATE/reserve.bin") this.probed = bytes.length;
     return super.write(path, bytes);
   }
   async move(from, to) {
@@ -131,19 +131,19 @@ export const suiteFiles = {
   "SCRIPTS/FUNCTIONS/rfsbg.lua": "new service",
   "WIDGETS/rfsuite/main.lua": "new widget",
   "SOUNDS/rf/beep.wav": "new sound",
-  "TEMPLATES/5.Rotorflight/Rotorflight.lua": "new template"
+  "TEMPLATES/5.Wingflight/Wingflight.lua": "new template"
 };
 export const luaFiles = {
-  "SCRIPTS/TOOLS/rf2.lua": "new tool",
-  "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.0.0"',
-  "SCRIPTS/RF2/settings.lua": "package defaults",
-  "SCRIPTS/RF2/MSP/test.lua": "new code",
-  "SCRIPTS/FUNCTIONS/rf2bg.lua": "new background",
-  "WIDGETS/RfStats/main.lua": "new widget",
-  "WIDGETS/RfTool/main.lua": "new tool widget"
+  "SCRIPTS/TOOLS/wf.lua": "new tool",
+  "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.0"',
+  "SCRIPTS/WF/settings.lua": "package defaults",
+  "SCRIPTS/WF/MSP/test.lua": "new code",
+  "SCRIPTS/FUNCTIONS/wfbg.lua": "new background",
+  "WIDGETS/WfStats/main.lua": "new widget",
+  "WIDGETS/WfTool/main.lua": "new tool widget"
 };
 export const ethosFiles = {
-  "ethos_lua_manifest.json": JSON.stringify({ manifestVersion: 1, key: "org.rotorflight.ethos-suite", folder: "rfsuite", files: ["**"] }),
+  "ethos_lua_manifest.json": JSON.stringify({ manifestVersion: 1, key: "org.wingflight.ethos-suite", folder: "rfsuite", files: ["**"] }),
   "main.lua": 'local version = {major = 1, minor = 0, revision = 0, suffix = ""}',
   "lib/code.lua": "new code",
   "audio/en/beep.wav": "new sound"
@@ -160,10 +160,10 @@ export async function edgetxCard(Card = MemoryCard) {
   await card.put("SCRIPTS/TOOLS/rfsuite-core/lib/obsolete.lua", "old code");
   await card.put("SCRIPTS/TOOLS/rfsuite.user/preferences.ini", "old layout user data");
   await card.put("SCRIPTS/RFSUITE/user/preferences.ini", "new layout user data");
-  await card.put("SCRIPTS/RF2/settings.lua", "pilot settings");
-  await card.put("SCRIPTS/RF2/old.lua", "obsolete");
-  await card.put("SCRIPTS/TOOLS/rf2.lua", "old tool");
-  await card.put("WIDGETS/RfTool/main.luac", "old widget bytecode");
+  await card.put("SCRIPTS/WF/settings.lua", "pilot settings");
+  await card.put("SCRIPTS/WF/old.lua", "obsolete");
+  await card.put("SCRIPTS/TOOLS/wf.lua", "old tool");
+  await card.put("WIDGETS/WfTool/main.luac", "old widget bytecode");
   await card.put("SOUNDS/rf/custom.wav", "custom sound");
   card.operations = [];
   return card;
@@ -171,9 +171,9 @@ export async function edgetxCard(Card = MemoryCard) {
 export async function ethosCard() {
   const card = new MemoryCard();
   await card.put("sdcard.cpuid", "marker");
-  await card.put("scripts/rfsuite/main.lua", "local version = {major=0, minor=9, revision=0}");
-  await card.put("scripts/rfsuite/main.luac", "cached old main");
-  await card.put("scripts/rfsuite/lib/obsolete.lua", "old code");
+  await card.put("scripts/wfsuite/main.lua", "local version = {major=0, minor=9, revision=0}");
+  await card.put("scripts/wfsuite/main.luac", "cached old main");
+  await card.put("scripts/wfsuite/lib/obsolete.lua", "old code");
   await card.put("scripts/other/main.lua", "other script");
   await card.put("models/model.bin", "pilot model");
   card.operations = [];
@@ -190,19 +190,19 @@ export const fieldCardFiles = {
   "FIRMWARE/fw.bin": "fw", "BACKUP/backup.bin": "backup", "DOCS/readme.txt": "docs",
   "edgetx.sdcard.version": "v2.12", "fonts.txt": "fonts",
   "SCRIPTS/TOOLS/rfsuite.lua": 'chunk = loadScript("/SCRIPTS/RFSUITE/core/main.lua")',
-  "SCRIPTS/TOOLS/rf2.lua": "rf2 tool",
+  "SCRIPTS/TOOLS/wf.lua": "rf2 tool",
   "SCRIPTS/TOOLS/other1.lua": "tool", "SCRIPTS/TOOLS/other2.lua": "tool", "SCRIPTS/TOOLS/other3.lua": "tool",
   "SCRIPTS/TOOLS/other4.lua": "tool", "SCRIPTS/TOOLS/other5.lua": "tool", "SCRIPTS/TOOLS/other6.lua": "tool",
   "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 3\nM.PATCH = 1\n",
   "SCRIPTS/RFSUITE/core/lib/system_locale.lua": 'local BAKED = "en"',
   "SCRIPTS/RFSUITE/core/build.txt": "059fe7cd\n",
   "SCRIPTS/RFSUITE/core/main.lua": "main",
-  "SCRIPTS/RF2/rf2.lua": 'luaVersion = "2.3.0"',
+  "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0"',
   "SCRIPTS/FUNCTIONS/rfsbg.lua": "bg", "SCRIPTS/MIXES/mix.lua": "mix", "SCRIPTS/TELEMETRY/telem.lua": "telem",
   "SCRIPTS/WIZARD/wizard.lua": "wizard",
   "WIDGETS/rfsuite/app.lua": "widget", "WIDGETS/rfsuitesvc/app.lua": "service",
-  "TEMPLATES/5.Rotorflight/Rotorflight.yml": "template", "TEMPLATES/5.Rotorflight/Rotorflight.txt": "template",
-  "TEMPLATES/5.Rotorflight/Rotorflight.lua": "template", "TEMPLATES/5.Rotorflight/about.txt": "about",
+  "TEMPLATES/5.Wingflight/Wingflight.yml": "template", "TEMPLATES/5.Wingflight/Wingflight.txt": "template",
+  "TEMPLATES/5.Wingflight/Wingflight.lua": "template", "TEMPLATES/5.Wingflight/about.txt": "about",
   "SOUNDS/rf/multibeep.wav": "beep", "SOUNDS/rf/warn.wav": "warn", "SOUNDS/rf/beep.wav": "beep",
   "SOUNDS/rf/en/stat/alerts/telemetrylost.wav": "alert", "SOUNDS/rf/en/stat/alerts/current.wav": "alert",
   "SOUNDS/rf/en/stat/alerts/notfull.wav": "alert", "SOUNDS/rf/en/stat/alerts/esc.wav": "alert",
@@ -210,8 +210,8 @@ export const fieldCardFiles = {
 };
 export const fieldEthosFiles = {
   "sdcard.cpuid": "marker", "radio.bin": "radio",
-  "scripts/rfsuite/main.lua": 'local version = {major = 2, minor = 3, revision = 0, suffix = ""}',
-  "scripts/rfsuite/audio/en/beep.wav": "beep", "scripts/rfsuite/lib/code.lua": "code",
+  "scripts/wfsuite/main.lua": 'local version = {major = 2, minor = 3, revision = 0, suffix = ""}',
+  "scripts/wfsuite/audio/en/beep.wav": "beep", "scripts/wfsuite/lib/code.lua": "code",
   "scripts/other/main.lua": "other", "models/model.bin": "model", "bitmaps/logo.bmp": "logo", "audio/en/beep.wav": "beep"
 };
 

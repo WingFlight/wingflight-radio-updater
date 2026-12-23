@@ -1,20 +1,20 @@
-# Rotorflight Radio Updater
+# Wingflight Radio Updater
 
-Installs and updates the Rotorflight software on a radio's SD card:
+Installs and updates the Wingflight software on a radio's SD card:
 
 - RFSuite for EdgeTX
-- Rotorflight Lua Scripts for EdgeTX
-- RFSuite for Ethos
+- Wingflight Lua Scripts for EdgeTX
+- Wingflight Suite for Ethos
 
 ## Web page
 
-Open https://radio-updater.rotorflight.org/, connect the radio in USB storage mode, choose its card and install.
+Open https://radio-updater.wingflight.org/, connect the radio in USB storage mode, choose its card and install.
 
 Writing to the card needs a Chromium-based browser such as Chrome, Edge or Opera. In other browsers the page checks a release and downloads the ZIP to unpack by hand.
 
 ## Desktop app
 
-Download the archive for your computer from the [releases](https://github.com/rotorflight/radio-updater/releases), unzip it and start the app.
+Download the archive for your computer from the [releases](https://github.com/WingFlight/wingflight-radio-updater/releases), unzip it and start the app.
 
 | System | Notes |
 |---|---|

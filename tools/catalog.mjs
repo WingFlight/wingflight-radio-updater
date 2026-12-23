@@ -51,8 +51,8 @@ async function publish(release, bytes, { optional = false } = {}) {
 async function preview() {
   const sources = [
     { packageId: "edgetx-suite", tag: "snapshot/0.3.0", asset: "rfsuite-radio-install-v0.3.0_en.zip", source: "suite.zip", sha256: "7347ab7df186afca1895522366e2ba52a8bfd5e52e22eb46fb8865705169066d", githubAssetId: 771110344 },
-    { packageId: "lua-scripts", tag: "release/2.3.0.1", asset: "rotorflight-lua-scripts-2.3.0.1.zip", source: "scripts.zip", sha256: "7d681de14e423dfe052438b10a900f51820d89e8c6ed1af976fb5d89ed93c38c", githubAssetId: 723585850 },
-    { packageId: "ethos-suite", tag: "release/2.3.0", asset: "rotorflight-lua-ethos-suite-2.3.0-en.zip", source: "rotorflight-lua-ethos-suite-2.3.0-en.zip", sha256: "494e92dd82f960cb06f2812ff78ab002b5f116a5c5955e5e470e08663516fedb" }
+    { packageId: "lua-scripts", tag: "release/2.3.0.1", asset: "wingflight-lua-edgetx-2.3.0.1.zip", source: "scripts.zip", sha256: "7d681de14e423dfe052438b10a900f51820d89e8c6ed1af976fb5d89ed93c38c", githubAssetId: 723585850 },
+    { packageId: "ethos-suite", tag: "release/2.3.0", asset: "wingflight-lua-ethos-suite-2.3.0-en.zip", source: "wingflight-lua-ethos-suite-2.3.0-en.zip", sha256: "494e92dd82f960cb06f2812ff78ab002b5f116a5c5955e5e470e08663516fedb" }
   ];
   for (const { source, ...metadata } of sources) {
     const bytes = await readFile(path.join(root, "packages", source));

@@ -45,7 +45,7 @@ function assetDigest(value: unknown): string | null {
 
 export async function discoverOfficialAssets(options: DiscoveryOptions = {}): Promise<OfficialAsset[]> {
   const request = options.fetcher ?? globalThis.fetch;
-  const headers = { Accept: "application/vnd.github+json", "User-Agent": "Rotorflight-Updater",
+  const headers = { Accept: "application/vnd.github+json", "User-Agent": "Wingflight-Updater",
     ...(options.token ? { Authorization: "Bearer " + options.token } : {}) };
   const assets: OfficialAsset[] = [];
   for (const policy of Object.values(policies)) {

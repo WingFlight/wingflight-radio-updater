@@ -259,7 +259,7 @@ class DevelopmentVersions(unittest.TestCase):
                         and SHA[:12] in recognise(self.app.store)["packages"]["lua-scripts"][0])
         self.assertEqual(built, [("lua-scripts", MASTER, "all")], "the pinned commit, with the row's language")
         self.assertIsNone(Installer(self.app.catalog.policies, self.app.store).pending())
-        self.assertEqual(self.app.store.read("SCRIPTS/RF2/settings.lua"), b"rf2 settings")
+        self.assertEqual(self.app.store.read("SCRIPTS/WF/settings.lua"), b"rf2 settings")
         self.assertIn("Building master 1234567", self.log())
         self.assertIn("Verifying installation", self.log())
 

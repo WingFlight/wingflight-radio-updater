@@ -25,12 +25,12 @@ export function matchAsset(id: PackageId, tag: string, asset: string): { version
   const version = tagPattern.exec(tag)?.[2];
   if (!version) return null;
   if (id === "lua-scripts") {
-    const expected = "rotorflight-lua-scripts-" + (tag.startsWith("snapshot/") ? "snapshot-" : "") + version + ".zip";
+    const expected = "wingflight-lua-edgetx-" + (tag.startsWith("snapshot/") ? "snapshot-" : "") + version + ".zip";
     return asset === expected ? { version, language: "all" } : null;
   }
   const prefix = id === "edgetx-suite" ? "rfsuite-radio-install-v" + version + "_" :
-    asset.startsWith("rotorflight-lua-ethos-suite-lite-") ? "rotorflight-lua-ethos-suite-lite-" + version + "-" :
-      "rotorflight-lua-ethos-suite-" + version + "-";
+    asset.startsWith("wingflight-lua-ethos-suite-lite-") ? "wingflight-lua-ethos-suite-lite-" + version + "-" :
+      "wingflight-lua-ethos-suite-" + version + "-";
   if (!asset.startsWith(prefix) || !asset.endsWith(".zip")) return null;
   const language = asset.slice(prefix.length, -4);
   return /^[a-z]{2}(?:-[a-z]{2})?$/.test(language) ? { version, language } : null;

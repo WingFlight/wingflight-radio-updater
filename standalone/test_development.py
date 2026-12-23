@@ -15,9 +15,9 @@ from self_test import CATALOGUE, EDGE_CARD, ETHOS_CARD, FaultStore, populate
 SHA = "1234567890abcdef1234567890abcdef12345678"
 BRANCH = Branch("feature/test-branch", SHA)
 LUA = {
-    "src/SCRIPTS/TOOLS/rf2.lua": "return 1",
-    "src/SCRIPTS/RF2/rf2.lua": 'luaVersion = "2.3.0.1"',
-    "src/SCRIPTS/RF2/settings.lua": "new default",
+    "src/SCRIPTS/TOOLS/wf.lua": "return 1",
+    "src/SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0.1"',
+    "src/SCRIPTS/WF/settings.lua": "new default",
 }
 RF1 = {
     "src/SCRIPTS/TOOLS/rf.lua": "return 1",
@@ -44,8 +44,8 @@ EDGE = {
 
 
 def source_archive(package, files, commit=SHA):
-    prefix = {"lua-scripts": "rotorflight-lua-scripts", "edgetx-suite": "rotorflight-lua-edgetx-suite",
-              "ethos-suite": "rotorflight-lua-ethos-suite"}[package] + "-" + commit + "/"
+    prefix = {"lua-scripts": "wingflight-lua-edgetx", "edgetx-suite": "wingflight-lua-edgetx-suite",
+              "ethos-suite": "wingflight-lua-ethos-suite"}[package] + "-" + commit + "/"
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, value in files.items():
@@ -76,14 +76,14 @@ class DevelopmentTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(source_archive("lua-scripts", LUA, "a" * 40))) as archive:
             with self.assertRaisesRegex(ValueError, "selected commit"):
                 SourceTree(archive, "lua-scripts", SHA)
-        malicious = dict(LUA, **{"src/SCRIPTS/RF2/../../MODELS/pilot.yml": "bad"})
+        malicious = dict(LUA, **{"src/SCRIPTS/WF/../../MODELS/pilot.yml": "bad"})
         with self.assertRaises(ValueError):
             build_archive(self.policies, "lua-scripts", BRANCH, "all", source_archive("lua-scripts", malicious))
 
     def test_source_download_uses_sha_only(self):
         class Response(io.BytesIO):
             def geturl(self):
-                return "https://codeload.github.com/rotorflight/rotorflight-lua-scripts/zip/" + SHA
+                return "https://codeload.github.com/WingFlight/wingflight-lua-edgetx/zip/" + SHA
         data = source_archive("lua-scripts", LUA)
         with patch("development.urlopen", return_value=Response(data)) as get:
             release, generated = download_and_build(self.policies, "lua-scripts", BRANCH, "all")
@@ -103,14 +103,14 @@ class DevelopmentTests(unittest.TestCase):
             populate(root, EDGE_CARD)
             store = FaultStore(root)
             installer = Installer(self.policies, store)
-            store.fault = lambda path: path.startswith("RFUPDATE/staging/") and path.endswith("rf2.lua")
+            store.fault = lambda path: path.startswith("WFUPDATE/staging/") and path.endswith("wf.lua")
             with self.assertRaises(OSError):
                 installer.install(release, data)
             self.assertEqual(installer.pending()["release"]["sourceBuild"]["commit"], SHA)
             store.fault = None
             installer.resume(repeated)
             self.assertIn(SHA[:12], recognise(store)["packages"]["lua-scripts"][0])
-            self.assertEqual(store.read("SCRIPTS/RF2/settings.lua"), b"rf2 settings")
+            self.assertEqual(store.read("SCRIPTS/WF/settings.lua"), b"rf2 settings")
             self.assertIsNone(installer.pending())
 
     def test_rf1_policy_preserves_rf2_and_other_audio(self):
@@ -118,10 +118,10 @@ class DevelopmentTests(unittest.TestCase):
         self.assertEqual(release["sourceBuild"]["layout"], "rf1")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            populate(root, dict(EDGE_CARD, **{"SCRIPTS/RF2/rf2.lua": "old RF2", "SOUNDS/en/custom.wav": "pilot"}))
+            populate(root, dict(EDGE_CARD, **{"SCRIPTS/WF/wf.lua": "old RF2", "SOUNDS/en/custom.wav": "pilot"}))
             store = CardStore(root)
             Installer(self.policies, store).install(release, data)
-            self.assertEqual(store.read("SCRIPTS/RF2/rf2.lua"), b"old RF2")
+            self.assertEqual(store.read("SCRIPTS/WF/wf.lua"), b"old RF2")
             self.assertEqual(store.read("SOUNDS/en/custom.wav"), b"pilot")
             self.assertEqual(store.read("SCRIPTS/RF/ui.lua"), b"return 2")
         # Exported as a local ZIP, its package is recognised by its provenance: the RF 1.x layout has
@@ -152,9 +152,9 @@ class DevelopmentTests(unittest.TestCase):
         self.assertEqual(warning, {"keys": 1, "occurrences": 1, "examples": ["missing"]})
         records, contents, _ = prepare(policy_for_release(self.policies, release), release, data)
         self.assertGreater(len(records), 0)
-        self.assertIn(b'Hello', contents["scripts/rfsuite/lib/code.lua"])
-        self.assertIn(b'@i18n(missing)@', contents["scripts/rfsuite/lib/code.lua"])
-        self.assertIn(SHA[:12].encode(), contents["scripts/rfsuite/lib/build_info.lua"])
+        self.assertIn(b'Hello', contents["scripts/wfsuite/lib/code.lua"])
+        self.assertIn(b'@i18n(missing)@', contents["scripts/wfsuite/lib/code.lua"])
+        self.assertIn(SHA[:12].encode(), contents["scripts/wfsuite/lib/build_info.lua"])
 
     def test_edge_translation_and_build_identity(self):
         release, data = build_archive(self.policies, "edgetx-suite", BRANCH, "en", source_archive("edgetx-suite", EDGE))

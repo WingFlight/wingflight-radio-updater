@@ -6,7 +6,7 @@ import { zipFiles, localRelease, suiteFiles, edgetxCard } from "./fixtures.mjs";
 const suite = zipFiles(suiteFiles), suiteRelease = localRelease("edgetx-suite", suite);
 
 for (const [name, conflict] of [
-  ["a file where a directory must go", "TEMPLATES/5.Rotorflight"],
+  ["a file where a directory must go", "TEMPLATES/5.Wingflight"],
   ["a directory where a file must go", "SOUNDS/rf/beep.wav/pilot.txt"]
 ]) test("preflight refuses " + name + " before entry files are removed", async () => {
   const card = await edgetxCard();
@@ -26,8 +26,8 @@ test("a file where the new layout needs a directory is replaced when it is prune
 
 test("an orphan scratch folder without a transaction record does not block the next start", async () => {
   const card = await edgetxCard();
-  await card.put("RFUPDATE/native-writes/tmp1234", "partial journal");
+  await card.put("WFUPDATE/native-writes/tmp1234", "partial journal");
   assert.equal(await pendingTransaction(card), null);
   await installPackage(card, suiteRelease, suite);
-  assert.equal(await card.kind("RFUPDATE"), null);
+  assert.equal(await card.kind("WFUPDATE"), null);
 });

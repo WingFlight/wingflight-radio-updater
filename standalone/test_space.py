@@ -35,7 +35,7 @@ class SpaceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r"Not enough free space on the card: \d+ MB more are needed\."):
                     Installer(policies, store).install(release, data)
             self.assertIsNone(store.read("SCRIPTS/RF/ui.lua"))
-            self.assertIsNone(store.kind("RFUPDATE"), "nothing was written, so there is nothing to resume")
+            self.assertIsNone(store.kind("WFUPDATE"), "nothing was written, so there is nothing to resume")
             Installer(policies, store).install(release, data)
             self.assertEqual(store.read("SCRIPTS/RF/ui.lua"), b"return 2")
 

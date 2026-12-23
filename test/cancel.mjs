@@ -38,7 +38,7 @@ test("cancelled while comparing with the card, before staging: nothing is left o
   assert.equal(error.phase, "Comparing with the card");
   assert.equal(error.written, false);
   assert.deepEqual(card.operations, []);
-  assert.equal(await card.kind("RFUPDATE"), null);
+  assert.equal(await card.kind("WFUPDATE"), null);
 });
 
 test("cancelled during staging: it stops after the current file, the journal stays and Resume finishes", async () => {
@@ -50,12 +50,12 @@ test("cancelled during staging: it stops after the current file, the journal sta
   assert.equal(error.written, true);
   // The other workers finish the file they hold; no new phase starts.
   assert(after.every((line) => line.startsWith("Staging package")), after.join());
-  const staged = card.operations.filter(([op, path]) => op === "write" && path.startsWith("RFUPDATE/staging/")).length;
+  const staged = card.operations.filter(([op, path]) => op === "write" && path.startsWith("WFUPDATE/staging/")).length;
   assert(staged >= 2 && staged < Object.keys(suiteFiles).length, "staged " + staged);
   assert.equal((await pendingTransaction(card)).phase, "staging");
   await resumeInstallation(card, suite);
   assert.equal(await card.text("SCRIPTS/RFSUITE/core/lib/feature.lua"), "new code");
-  assert.equal(await card.kind("RFUPDATE"), null);
+  assert.equal(await card.kind("WFUPDATE"), null);
 });
 
 test("cancelled while the journal goes to applying: no entry file is removed any more", async () => {
@@ -63,7 +63,7 @@ test("cancelled while the journal goes to applying: no entry file is removed any
   const entry = await card.text("SCRIPTS/TOOLS/rfsuite.lua");
   card.write = async (path, bytes) => {
     await write(path, bytes);
-    if (path === "RFUPDATE/transaction.json" && new TextDecoder().decode(bytes).includes('"phase":"applying"')) controller.abort();
+    if (path === "WFUPDATE/transaction.json" && new TextDecoder().decode(bytes).includes('"phase":"applying"')) controller.abort();
   };
   const error = await installPackage(card, release, suite, () => {}, { signal: controller.signal }).catch((reason) => reason);
   assert(error instanceof Cancelled);
@@ -105,7 +105,7 @@ test("a discard that has begun to remove files runs to its end", async () => {
   const second = cancelWhen((progress) => progress.phase === "Removing temporary files" && progress.done === 1);
   await cancelInstallation(card, second.listener, { signal: second.signal });
   assert(second.signal.aborted);
-  assert.equal(await card.kind("RFUPDATE"), null);
+  assert.equal(await card.kind("WFUPDATE"), null);
 });
 
 test("the text of a stop names the packages installed before it, and Resume where it is needed", () => {
@@ -121,7 +121,7 @@ test("Cancel in the last read of a recognition stops before the journal, and in 
   const { BrowserCardStore } = await import("../dist/app/browser-store.js");
   const lines = [];
   try {
-    for (const last of ["rf2.lua", "transaction.json"]) {
+    for (const last of ["wf.lua", "transaction.json"]) {
       const controller = new AbortController();
       let armed = false;
       const { root } = countingRoot(fieldCardFiles, { onRead: (name) => { if (armed && name === last) controller.abort(); } });

@@ -16,7 +16,7 @@ class FullCard extends MovingCard {
 }
 
 test("a full card names the space the whole installation needs, wherever the write failed", async () => {
-  for (const [where, phase] of Object.entries({ "RFUPDATE/staging/": "staging", "RFUPDATE/reserve.bin": "ready" })) {
+  for (const [where, phase] of Object.entries({ "WFUPDATE/staging/": "staging", "WFUPDATE/reserve.bin": "ready" })) {
     const card = await edgetxCard(FullCard);
     card.full = (path) => path.startsWith(where);
     const error = await installPackage(card, release, suite).catch((reason) => reason);
@@ -50,10 +50,10 @@ test("where the browser copies instead of moving, the second copy is counted", a
   const bigRelease = localRelease("edgetx-suite", big);
   const noMove = (card) => { card.canMove = () => false; };
   const moveFails = (card) => { card.move = async () => { throw new Error("NotSupportedError"); }; };
-  for (const { where, prepare } of [{ where: "RFUPDATE/staging/", prepare: noMove }, { where: "RFUPDATE/reserve.bin", prepare: noMove },
-    { where: "RFUPDATE/staging/", prepare: moveFails }, { where: "RFUPDATE/reserve.bin", prepare: moveFails },
+  for (const { where, prepare } of [{ where: "WFUPDATE/staging/", prepare: noMove }, { where: "WFUPDATE/reserve.bin", prepare: noMove },
+    { where: "WFUPDATE/staging/", prepare: moveFails }, { where: "WFUPDATE/reserve.bin", prepare: moveFails },
     // Staging runs before moving was tried on this card, so nothing is known about it yet.
-    { where: "RFUPDATE/staging/", prepare: () => {} }]) {
+    { where: "WFUPDATE/staging/", prepare: () => {} }]) {
     const card = await edgetxCard(FullCard); prepare(card);
     card.full = (path) => path.startsWith(where);
     const error = await installPackage(card, bigRelease, big).catch((reason) => reason);
@@ -66,7 +66,7 @@ test("where the browser copies instead of moving, the second copy is counted", a
   }
   // Moving was tried and works: no second copy.
   const moves = await edgetxCard(FullCard);
-  moves.full = (path) => path === "RFUPDATE/reserve.bin";
+  moves.full = (path) => path === "WFUPDATE/reserve.bin";
   const probed = await installPackage(moves, bigRelease, big).catch((reason) => reason);
   assert.equal(probed.needed, spaceNeeded(await pendingTransaction(moves)));
   // A card without the package is written straight: no second copy.
@@ -78,6 +78,6 @@ test("where the browser copies instead of moving, the second copy is counted", a
 
 test("any other failed write keeps its own error", async () => {
   const card = await edgetxCard(MovingCard), write = card.write.bind(card);
-  card.write = async (path, bytes) => { if (path.startsWith("RFUPDATE/staging/")) throw new DOMException("gone", "NotFoundError"); await write(path, bytes); };
+  card.write = async (path, bytes) => { if (path.startsWith("WFUPDATE/staging/")) throw new DOMException("gone", "NotFoundError"); await write(path, bytes); };
   assert.equal((await installPackage(card, release, suite).catch((reason) => reason)).name, "NotFoundError");
 });

@@ -75,7 +75,7 @@ class OnTheCard(unittest.TestCase):
             run.observe(phase, done, total, installer.journal)
             state = run.card_state()
             states.append(state)
-            path = self.root / "RFUPDATE/transaction.json"
+            path = self.root / "WFUPDATE/transaction.json"
             journal = json.loads(path.read_text(encoding="utf-8"))["phase"] if path.exists() else None
             if state == "untouched":
                 self.assertIsNone(journal, phase)
@@ -93,7 +93,7 @@ class OnTheCard(unittest.TestCase):
 
     def test_what_the_display_says_about_the_card_is_true_of_the_card(self):
         run = Run("staged", installed=True)
-        _, states, error = self.watched(run, lambda i: i.install(self.release, self.data), lambda path: path.startswith("RFUPDATE/staging/SCRIPTS/RFSUITE"))
+        _, states, error = self.watched(run, lambda i: i.install(self.release, self.data), lambda path: path.startswith("WFUPDATE/staging/SCRIPTS/RFSUITE"))
         self.assertIsNotNone(error)
         self.assertEqual(states, ["untouched", "oldWorks"])
         run = Run("resume", installed=True, journal="staging")
@@ -128,7 +128,7 @@ class OnTheCard(unittest.TestCase):
         with patch.object(CardStore, "clear_tree", side_effect=OSError("card gone")):
             _, _, error = self.watched(run, lambda i: i.install(self.release, self.data))
         self.assertIsNotNone(error)
-        journal = self.root / "RFUPDATE/transaction.json"
+        journal = self.root / "WFUPDATE/transaction.json"
         self.assertEqual(json.loads(journal.read_text(encoding="utf-8"))["phase"], "complete")
         self.assertEqual(end_state("complete", True, True, run.checked), "end.finished", "checked by this run")
         name = next(path for path in SUITE if path.startswith("SCRIPTS/RFSUITE/core/"))
@@ -148,7 +148,7 @@ class OnTheCard(unittest.TestCase):
     def test_a_removed_file_counts_once_also_an_entry_file_inside_a_folder_of_the_package(self):
         with tempfile.TemporaryDirectory() as folder:
             root, data = Path(folder), archive(ETHOS)
-            populate(root, dict(ETHOS_CARD, **{"scripts/rfsuite/main.luac": "cached old main"}))
+            populate(root, dict(ETHOS_CARD, **{"scripts/wfsuite/main.luac": "cached old main"}))
             before = {path for path in root.rglob("*") if path.is_file()}
             installer = Installer(self.policies, CardStore(root))
             installer.install(local_release("ethos-suite", "x.zip", data), data)
@@ -257,7 +257,7 @@ class Window(unittest.TestCase):
         self.root.update()
 
         def broken(installer, *_):
-            raise OSError(22, "The device is not ready", "RFUPDATE/staging/SCRIPTS/RFSUITE/core/widgets/dashboard/roll_icons/dark/" + "flight_tuning_" * 5 + "icon.png")
+            raise OSError(22, "The device is not ready", "WFUPDATE/staging/SCRIPTS/RFSUITE/core/widgets/dashboard/roll_icons/dark/" + "flight_tuning_" * 5 + "icon.png")
         with patch.object(Installer, "verify_code", broken):
             self.install()
             self.wait(lambda: not self.app.busy)

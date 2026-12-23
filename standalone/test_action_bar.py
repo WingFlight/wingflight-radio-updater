@@ -161,7 +161,7 @@ class ActionBar(unittest.TestCase):
 
     def test_the_card_is_not_read_while_the_next_step_writes_to_it(self):
         """The install starts from the download's callback; reading the card then met a half-made
-        RFUPDATE folder and dropped the card."""
+        WFUPDATE folder and dropped the card."""
         gate, during, reads = threading.Event(), [], []
 
         def read(store, *_):

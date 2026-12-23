@@ -20,22 +20,22 @@ FIELD_CARD = {
     "FIRMWARE/fw.bin": "fw", "BACKUP/backup.bin": "backup", "DOCS/readme.txt": "docs",
     "edgetx.sdcard.version": "v2.12", "fonts.txt": "fonts",
     "SCRIPTS/TOOLS/rfsuite.lua": 'chunk = loadScript("/SCRIPTS/RFSUITE/core/main.lua")',
-    "SCRIPTS/TOOLS/rf2.lua": "rf2 tool",
+    "SCRIPTS/TOOLS/wf.lua": "rf2 tool",
     **{f"SCRIPTS/TOOLS/other{i}.lua": "tool" for i in range(1, 7)},
     "SCRIPTS/RFSUITE/core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 3\nM.PATCH = 1\n",
     "SCRIPTS/RFSUITE/core/lib/system_locale.lua": 'local BAKED = "en"',
     "SCRIPTS/RFSUITE/core/build.txt": "059fe7cd\n", "SCRIPTS/RFSUITE/core/main.lua": "main",
-    "SCRIPTS/RF2/rf2.lua": 'luaVersion = "2.3.0"',
+    "SCRIPTS/WF/wf.lua": 'luaVersion = "2.3.0"',
     "SCRIPTS/FUNCTIONS/rfsbg.lua": "bg", "SCRIPTS/MIXES/mix.lua": "mix", "SCRIPTS/TELEMETRY/telem.lua": "telem",
     "SCRIPTS/WIZARD/wizard.lua": "wizard",
     "WIDGETS/rfsuite/app.lua": "widget", "WIDGETS/rfsuitesvc/app.lua": "service",
-    "TEMPLATES/5.Rotorflight/Rotorflight.yml": "template", "SOUNDS/rf/beep.wav": "beep",
+    "TEMPLATES/5.Wingflight/Wingflight.yml": "template", "SOUNDS/rf/beep.wav": "beep",
     "SOUNDS/rf/en/stat/alerts/esc.wav": "alert", "SOUNDS/en/system/hello.wav": "hello",
 }
 FIELD_ETHOS = {
     "sdcard.cpuid": "marker", "radio.bin": "radio",
-    "scripts/rfsuite/main.lua": 'local version = {major = 2, minor = 3, revision = 0, suffix = ""}',
-    "scripts/rfsuite/audio/en/beep.wav": "beep", "scripts/rfsuite/lib/code.lua": "code",
+    "scripts/wfsuite/main.lua": 'local version = {major = 2, minor = 3, revision = 0, suffix = ""}',
+    "scripts/wfsuite/audio/en/beep.wav": "beep", "scripts/wfsuite/lib/code.lua": "code",
     "scripts/other/main.lua": "other", "models/model.bin": "model", "bitmaps/logo.bmp": "logo", "audio/en/beep.wav": "beep",
 }
 
@@ -87,28 +87,28 @@ class CardCalls(unittest.TestCase):
         self.assertEqual(store.calls, {"entries": 2, "read": 2, "list": 1})
 
     def test_an_empty_version_file_is_not_an_unreadable_one(self):
-        store = self.card({**FIELD_CARD, "SCRIPTS/RF2/rf2.lua": "", "SCRIPTS/RF2/ui.lua": 'local LUA_VERSION = "2.2.0"'})
+        store = self.card({**FIELD_CARD, "SCRIPTS/WF/wf.lua": "", "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"'})
         self.assertEqual(recognise(store)["packages"]["lua-scripts"], ("2.2.0", "all"))
 
     def test_what_describes_a_package_does_not_stop_the_recognition(self):
         """After it comes the search for an unfinished installation. A file that is there and cannot be
         read still says that the package is there; a folder of that name says nothing (test/card-calls.mjs)."""
-        older = {"SCRIPTS/RF2/ui.lua": 'local LUA_VERSION = "2.2.0"'}
-        without = {name: text for name, text in FIELD_CARD.items() if name != "SCRIPTS/RF2/rf2.lua"}
+        older = {"SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.2.0"'}
+        without = {name: text for name, text in FIELD_CARD.items() if name != "SCRIPTS/WF/wf.lua"}
         core, scripts, suite = "SCRIPTS/RFSUITE/core/", "lua-scripts", "edgetx-suite"
         for files, path, package, unreadable, folder in (
-                ({**FIELD_CARD, "SCRIPTS/RF2/rf2.lua": "rf2 = {}", "SCRIPTS/RF2/ui.lua": "ui"}, "SCRIPTS/RF2/ui.lua", scripts, ("unknown", "all"), ("unknown", "all")),
-                # Without an rf2.lua only a ui.lua that names a version is an installed package.
-                ({**without, "SCRIPTS/RF2/ui.lua": 'local LUA_VERSION = "2.0"'}, "SCRIPTS/RF2/ui.lua", scripts, None, None),
-                (FIELD_CARD, "SCRIPTS/RF2/rf2.lua", scripts, ("unknown", "all"), None),
-                ({**FIELD_CARD, **older}, "SCRIPTS/RF2/rf2.lua", scripts, ("unknown", "all"), ("2.2.0", "all")),
+                ({**FIELD_CARD, "SCRIPTS/WF/wf.lua": "rf2 = {}", "SCRIPTS/WF/ui.lua": "ui"}, "SCRIPTS/WF/ui.lua", scripts, ("unknown", "all"), ("unknown", "all")),
+                # Without an wf.lua only a ui.lua that names a version is an installed package.
+                ({**without, "SCRIPTS/WF/ui.lua": 'local LUA_VERSION = "2.0"'}, "SCRIPTS/WF/ui.lua", scripts, None, None),
+                (FIELD_CARD, "SCRIPTS/WF/wf.lua", scripts, ("unknown", "all"), None),
+                ({**FIELD_CARD, **older}, "SCRIPTS/WF/wf.lua", scripts, ("unknown", "all"), ("2.2.0", "all")),
                 (FIELD_CARD, core + "lib/version.lua", suite, ("unknown", "en"), None),
                 (FIELD_CARD, core + "lib/system_locale.lua", suite, ("0.3.1", None), ("0.3.1", None)),
-                ({**FIELD_CARD, core + "rotorflight-build.json": "{}"}, core + "rotorflight-build.json", suite, ("0.3.1", "en"), ("0.3.1", "en")),
+                ({**FIELD_CARD, core + "wingflight-build.json": "{}"}, core + "wingflight-build.json", suite, ("0.3.1", "en"), ("0.3.1", "en")),
                 (FIELD_CARD, "SCRIPTS/TOOLS/rfsuite.lua", suite, ("0.3.1", "en"), ("0.3.1", "en")),
-                (FIELD_ETHOS, "scripts/rfsuite/main.lua", "ethos-suite", ("unknown", "en"), None)):
-            uncertain = {package} if path.endswith(("system_locale.lua", "rotorflight-build.json")) else set()
-            with self.subTest(path, older="SCRIPTS/RF2/ui.lua" in files):
+                (FIELD_ETHOS, "scripts/wfsuite/main.lua", "ethos-suite", ("unknown", "en"), None)):
+            uncertain = {package} if path.endswith(("system_locale.lua", "wingflight-build.json")) else set()
+            with self.subTest(path, older="SCRIPTS/WF/ui.lua" in files):
                 store = self.card(files)
                 plain, lookup = store.read, store.kind
 
@@ -131,7 +131,7 @@ class CardCalls(unittest.TestCase):
                 self.assertEqual((info["packages"].get(package), info["uncertain"]), (folder, set()), "a folder of that name")
 
     def test_a_ui_lua_that_names_no_version_is_no_installed_package_without_an_rf2_lua(self):
-        store = self.card({**{name: text for name, text in FIELD_CARD.items() if name != "SCRIPTS/RF2/rf2.lua"}, "SCRIPTS/RF2/ui.lua": "-- the pilot's own"})
+        store = self.card({**{name: text for name, text in FIELD_CARD.items() if name != "SCRIPTS/WF/wf.lua"}, "SCRIPTS/WF/ui.lua": "-- the pilot's own"})
         self.assertNotIn("lua-scripts", recognise(store)["packages"])
 
     def test_with_two_suites_an_entry_that_cannot_be_read_leaves_uncertain_which_one_runs(self):
@@ -151,7 +151,7 @@ class CardCalls(unittest.TestCase):
         plain = store.list
 
         def listing(name):
-            if name == "scripts/rfsuite/audio":
+            if name == "scripts/wfsuite/audio":
                 raise OSError("not readable")
             return plain(name)
         with patch.object(store, "list", listing):
@@ -159,7 +159,7 @@ class CardCalls(unittest.TestCase):
         self.assertEqual((info["packages"], info["uncertain"]), ({"ethos-suite": ("2.3.0", None)}, {"ethos-suite"}))
 
     def test_an_ethos_suite_whose_audio_folder_is_a_file_names_no_language(self):
-        store = self.card({**{name: text for name, text in FIELD_ETHOS.items() if "rfsuite/audio" not in name}, "scripts/rfsuite/audio": "a file"})
+        store = self.card({**{name: text for name, text in FIELD_ETHOS.items() if "rfsuite/audio" not in name}, "scripts/wfsuite/audio": "a file"})
         self.assertEqual(recognise(store)["packages"], {"ethos-suite": ("2.3.0", None)})
 
     def test_before_an_installation_the_card_is_checked_once_and_only_for_its_system(self):
@@ -210,14 +210,14 @@ class Cancel(unittest.TestCase):
         with self.assertRaises(Cancelled) as raised:
             Installer(self.policies, self.store, stop=stop).install(self.release, self.data)
         self.assertEqual((raised.exception.phase, raised.exception.written), ("Checking the card", False))
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_cancelled_before_staging_leaves_nothing_on_the_card(self):
         installer, _ = self.installer_cancelled_at("Comparing with the card", 2)
         with self.assertRaises(Cancelled) as raised:
             installer.install(self.release, self.data)
         self.assertEqual((raised.exception.phase, raised.exception.written), ("Comparing with the card", False))
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_cancelled_during_staging_stops_after_the_file_and_resumes(self):
         installer, after = self.installer_cancelled_at("Staging package", 2)
@@ -229,12 +229,12 @@ class Cancel(unittest.TestCase):
         Installer(self.policies, self.store).resume(self.data)
         for path in CODE + [ENTRY]:
             self.assertEqual(self.store.read(path), PACKAGE[path].encode(), path)
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_cancel_as_the_last_step_ends_is_a_finished_installation(self):
         installer, _ = self.installer_cancelled_at("Installation complete", 1)
         installer.install(self.release, self.data)
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_cancelled_before_the_second_package_is_written_says_so(self):
         """The window installs several packages with one Installer."""
@@ -251,7 +251,7 @@ class Cancel(unittest.TestCase):
         with self.assertRaises(Cancelled) as raised:
             installer.install(local_release("lua-scripts", "lua.zip", lua), lua)
         self.assertFalse(raised.exception.written)
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_a_discard_that_has_begun_to_remove_files_runs_to_its_end(self):
         installer, _ = self.installer_cancelled_at("Staging package", 3)
@@ -261,7 +261,7 @@ class Cancel(unittest.TestCase):
         stop = installer.stop
         installer.cancel()
         self.assertTrue(stop.is_set())
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_cancelled_while_applying_resumes_without_the_zip(self):
         installer, _ = self.installer_cancelled_at("Installing code and resources", 1)

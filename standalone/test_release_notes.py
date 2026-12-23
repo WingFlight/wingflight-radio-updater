@@ -44,9 +44,9 @@ class Notes(unittest.TestCase):
         self.assertEqual(notes_for(notes, "lua-scripts", "release/2.3.0"), ("notes", "Fixed"))
         self.assertEqual(notes_for(notes, "lua-scripts", "release/2.2.0"), ("empty", ""))
         self.assertEqual(notes_for(notes, "lua-scripts", "release/2.1.0"), ("missing", ""))
-        policy = {"repository": "rotorflight/rotorflight-lua-scripts"}
-        self.assertEqual(release_page(policy, "release/2.3.0"), "https://github.com/rotorflight/rotorflight-lua-scripts/releases/tag/release/2.3.0")
-        self.assertEqual(changelog_page(policy), "https://github.com/rotorflight/rotorflight-lua-scripts/blob/master/Releases.md")
+        policy = {"repository": "WingFlight/wingflight-lua-edgetx"}
+        self.assertEqual(release_page(policy, "release/2.3.0"), "https://github.com/WingFlight/wingflight-lua-edgetx/releases/tag/release/2.3.0")
+        self.assertEqual(changelog_page(policy), "https://github.com/WingFlight/wingflight-lua-edgetx/blob/master/Releases.md")
 
     def test_the_github_listing_brings_the_body_without_another_request(self):
         catalogue = Catalogue(catalogue_path())
@@ -56,8 +56,8 @@ class Notes(unittest.TestCase):
         def answer(url, limit, timeout=20):
             calls.append(url)
             policy = next(p for p in catalogue.policies.values() if url.startswith(f"https://api.github.com/repos/{p['repository']}/releases?"))
-            name = {"edgetx-suite": "rfsuite-radio-install-v1.0.0_en.zip", "lua-scripts": "rotorflight-lua-scripts-1.0.0.zip",
-                    "ethos-suite": "rotorflight-lua-ethos-suite-1.0.0-en.zip"}[policy["id"]]
+            name = {"edgetx-suite": "rfsuite-radio-install-v1.0.0_en.zip", "lua-scripts": "wingflight-lua-edgetx-1.0.0.zip",
+                    "ethos-suite": "wingflight-lua-ethos-suite-1.0.0-en.zip"}[policy["id"]]
             return json.dumps([{"tag_name": "release/1.0.0", "published_at": "2026-01-01T00:00:00Z",
                                 "body": "<script>x</script>\r\nNotes" if policy["id"] == "lua-scripts" else None,
                                 "assets": [{"id": 1, "name": name, "size": len(data), "digest": "sha256:" + sha(data),
@@ -73,7 +73,7 @@ class Notes(unittest.TestCase):
 
     def test_only_the_derived_github_pages_open(self):
         with patch("webbrowser.open") as opened:
-            self.assertTrue(open_github("https://github.com/rotorflight/rotorflight-lua-scripts/blob/master/Releases.md"))
+            self.assertTrue(open_github("https://github.com/WingFlight/wingflight-lua-edgetx/blob/master/Releases.md"))
             for url in ("https://example.org/", "javascript:alert(1)", "https://github.com.evil/x", None):
                 self.assertFalse(open_github(url))
         self.assertEqual(opened.call_count, 1)

@@ -33,7 +33,7 @@ class FailingCard extends MovingCard {
   fails = null;
   async write(path, bytes) { if (this.fails?.(path)) throw new Error("card gone"); await super.write(path, bytes); }
 }
-const journalOn = async (card) => { const text = await card.text("RFUPDATE/transaction.json"); return text ? JSON.parse(text).phase : null; };
+const journalOn = async (card) => { const text = await card.text("WFUPDATE/transaction.json"); return text ? JSON.parse(text).phase : null; };
 
 /** Runs an action and holds every sentence about the card against the card as it is at that event. */
 async function watched(card, run, action) {
@@ -58,7 +58,7 @@ async function watched(card, run, action) {
 
 test("what the display says about the card is true of the card", async () => {
   const card = await edgetxCard(FailingCard);
-  card.fails = (path) => path.startsWith("RFUPDATE/staging/SCRIPTS/RFSUITE/");
+  card.fails = (path) => path.startsWith("WFUPDATE/staging/SCRIPTS/RFSUITE/");
   let run = startRun("staged", { installed: true });
   const first = await watched(card, run, (listener) => installPackage(card, release, suite, listener));
   assert.match(String(first.error), /card gone/);
@@ -118,7 +118,7 @@ test("the summary counts what the installation did to the card", async () => {
 
 test("a finished installation whose files no longer check out is not called in place", async () => {
   const card = await edgetxCard(MovingCard), name = "SCRIPTS/RFSUITE/core/lib/feature.lua";
-  card.fault = (op, path) => { if (op === "remove" && path.startsWith("RFUPDATE/staging/")) throw new Error("card gone"); };
+  card.fault = (op, path) => { if (op === "remove" && path.startsWith("WFUPDATE/staging/")) throw new Error("card gone"); };
   let run = startRun("staged", { installed: true });
   const first = await watched(card, run, (listener) => installPackage(card, release, suite, listener));
   assert.match(String(first.error), /card gone/);
@@ -159,7 +159,7 @@ test("a removed file counts once, also an entry file inside a folder of the pack
 
 test("a Resume and a discard report no counts they do not know", async () => {
   const card = await edgetxCard(FailingCard);
-  card.fails = (path) => path.startsWith("RFUPDATE/staging/SCRIPTS/RFSUITE/");
+  card.fails = (path) => path.startsWith("WFUPDATE/staging/SCRIPTS/RFSUITE/");
   await installPackage(card, release, suite).catch(() => {});
   card.fails = null;
   const run = startRun("discard", { installed: true, journal: "staging" });

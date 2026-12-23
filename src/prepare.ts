@@ -6,9 +6,9 @@ import { policyFor, protectedPath, validatePackagePaths } from "./policies.js";
 import { readZip } from "./zip.js";
 import { debug } from "./trace.js";
 
-/** The one folder of an Ethos ZIP that holds main.lua: the ZIP root, rfsuite/ or scripts/rfsuite/. */
+/** The one folder of an Ethos ZIP that holds main.lua: the ZIP root, rfsuite/ or scripts/wfsuite/. */
 export function ethosRoot(names: ReadonlySet<string>): string {
-  const roots = ["", "rfsuite/", "scripts/rfsuite/"].filter((dir) => names.has(dir + "main.lua"));
+  const roots = ["", "rfsuite/", "scripts/wfsuite/"].filter((dir) => names.has(dir + "main.lua"));
   if (roots.length !== 1) throw new Error("Ethos ZIP must contain a single recognised package root.");
   return roots[0];
 }
@@ -24,7 +24,7 @@ export async function preparePackage(selection: Release, bytes: Uint8Array): Pro
     const manifest = entries.find((entry) => key(entry.name) === prefix + "ethos_lua_manifest.json");
     if (manifest) {
       const metadata = JSON.parse(decoder.decode(await manifest.data()));
-      if (metadata.manifestVersion !== 1 || metadata.key !== "org.rotorflight.ethos-suite" ||
+      if (metadata.manifestVersion !== 1 || metadata.key !== "org.wingflight.ethos-suite" ||
           metadata.folder !== "rfsuite" || !Array.isArray(metadata.files) || (metadata.files.length !== 1 || metadata.files[0] !== "**")) {
         throw new Error("Unsupported Ethos package manifest.");
       }
@@ -35,7 +35,7 @@ export async function preparePackage(selection: Release, bytes: Uint8Array): Pro
     let path = entry.name;
     if (policy.id === "ethos-suite") {
       if (!key(path).startsWith(prefix)) throw new Error("Files outside the Ethos package root.");
-      path = "scripts/rfsuite/" + path.slice(prefix.length);
+      path = "scripts/wfsuite/" + path.slice(prefix.length);
     }
     validPath(path);
     if (protectedPath(policy, path)) { protectedCount++; return []; }

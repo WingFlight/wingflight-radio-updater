@@ -7,8 +7,8 @@ import { zipFiles, suiteFiles, luaFiles, ethosFiles } from "./fixtures.mjs";
 
 const samples = [
   ["edgetx-suite", "rfsuite-radio-install-v1.0.0_en.zip", zipFiles(suiteFiles)],
-  ["lua-scripts", "rotorflight-lua-scripts-1.0.0.zip", zipFiles(luaFiles)],
-  ["ethos-suite", "rotorflight-lua-ethos-suite-1.0.0-en.zip", zipFiles(ethosFiles)]
+  ["lua-scripts", "wingflight-lua-edgetx-1.0.0.zip", zipFiles(luaFiles)],
+  ["ethos-suite", "wingflight-lua-ethos-suite-1.0.0-en.zip", zipFiles(ethosFiles)]
 ];
 const fixtures = await Promise.all(samples.map(async ([id, name, bytes], index) => {
   const repository = policies[id].repository;
@@ -77,7 +77,7 @@ test("every release with a digest is kept, newest test versions only, across lis
   const lua = fixtures[1];
   const at = (n) => new Date(Date.UTC(2026, 0, 1 + n)).toISOString();
   const release = (tag, n) => {
-    const name = "rotorflight-lua-scripts-" + tag.split("/")[1] + ".zip";
+    const name = "wingflight-lua-edgetx-" + tag.split("/")[1] + ".zip";
     return { tag_name: tag, draft: false, published_at: at(n), assets: [{ id: 1000 + n, name, size: lua.bytes.length,
       digest: lua.release.assets[0].digest, browser_download_url: "https://github.com/" + lua.repository + "/releases/download/" + tag + "/" + name }] };
   };

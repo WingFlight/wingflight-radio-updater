@@ -46,16 +46,16 @@ async function newContext(support = true) {
     } });
   }, support);
   await context.route("https://api.github.com/**", async (route) => {
-    if (route.request().url().includes("/repos/rotorflight/radio-updater/releases")) {
-      const asset = (t) => ({ name: "rotorflight-updater-0.1.1-" + t + ".zip", size: 1, browser_download_url: "https://github.com/rotorflight/radio-updater/releases/download/release/0.1.1/rotorflight-updater-0.1.1-" + t + ".zip" });
+    if (route.request().url().includes("/repos/WingFlight/wingflight-radio-updater/releases")) {
+      const asset = (t) => ({ name: "wingflight-updater-0.1.1-" + t + ".zip", size: 1, browser_download_url: "https://github.com/WingFlight/wingflight-radio-updater/releases/download/release/0.1.1/wingflight-updater-0.1.1-" + t + ".zip" });
       return route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" }, body: JSON.stringify([
-        { tag_name: "release/0.1.1", name: "Rotorflight Updater 0.1.1", prerelease: false, draft: false, html_url: "https://github.com/rotorflight/radio-updater/releases/tag/release/0.1.1",
+        { tag_name: "release/0.1.1", name: "Wingflight Updater 0.1.1", prerelease: false, draft: false, html_url: "https://github.com/WingFlight/wingflight-radio-updater/releases/tag/release/0.1.1",
           assets: ["windows-x64", "macos-arm64", "macos-x64", "linux-x64"].map(asset) }]) });
     }
     // Master and the branches of the Lua scripts; the other packages answer 404, as a refused
     // GitHub request would, so both the branch entries and the single fallback line are seen.
     const json = (body) => route.fulfill({ status: 200, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const scripts = "https://api.github.com/repos/rotorflight/rotorflight-lua-scripts";
+    const scripts = "https://api.github.com/repos/WingFlight/wingflight-lua-edgetx";
     const address = route.request().url();
     if (address === scripts) return json({ default_branch: "master" });
     if (address.startsWith(scripts + "/branches?")) return json([{ name: "RF-1.0.x", commit: { sha: "b".repeat(40) } }, { name: "master", commit: { sha: "a".repeat(40) } }]);
@@ -371,7 +371,7 @@ try {
       .sort((a, b) => compareVersions(b.version, a.version)), newest = scripts[0], older = scripts[1];
     const row = page.locator('[data-package="lua-scripts"]'), box = row.locator("input[type=checkbox]");
     const status = row.locator(".installed"), note = row.locator(".standing-note"), version = row.locator("select[data-field=version]");
-    const card = async (rf2) => { await seed(page, { "RADIO/radio.yml": "board: tx15\nsemver: 2.12.6\n", "SCRIPTS/RF2/rf2.lua": rf2 }); await cardSelected(page, "EdgeTX"); };
+    const card = async (rf2) => { await seed(page, { "RADIO/radio.yml": "board: tx15\nsemver: 2.12.6\n", "SCRIPTS/WF/wf.lua": rf2 }); await cardSelected(page, "EdgeTX"); };
     const shown = async () => ({ status: await status.textContent(), note: await note.count() ? await note.textContent() : "", chosen: await version.inputValue(), ticked: await box.isChecked() });
     const named = (text) => 'luaVersion = "' + text + '"';
     await card(named(older.version));
@@ -437,9 +437,9 @@ try {
     "SCRIPTS/TOOLS/rfsuite.lua": "old suite",
     "SCRIPTS/TOOLS/rfsuite-core/lib/version.lua": "M.MAJOR = 0\nM.MINOR = 2\nM.PATCH = 1",
     "SCRIPTS/TOOLS/rfsuite.luac": "old bytecode",
-    "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.0.0"',
-    "SCRIPTS/RF2/settings.lua": "pilot RF2 settings",
-    "SCRIPTS/TOOLS/rf2.lua": "old RF2 tool"
+    "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.0"',
+    "SCRIPTS/WF/settings.lua": "pilot RF2 settings",
+    "SCRIPTS/TOOLS/wf.lua": "old RF2 tool"
   });
   await edge.page.locator("#debug-log").check();
   // A card of the other system than the open tab switches the tab, and the log says so.
@@ -558,8 +558,8 @@ try {
   check(installLog.includes("Removing temporary files") && /Verifying installation took \d+\.\d s/.test(installLog) &&
     /files are on the card in the same size/.test(installLog), "the log names each phase with the time it took, the unchanged files and the cleanup");
   check(installed.includes("Installed " + (quick ? "1" : "2") + " package"), "selected actual EdgeTX packages installed through the UI");
-  check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes(byId("lua-scripts").version), "Lua scripts release read back");
-  check(await read(edge.page, "SCRIPTS/RF2/settings.lua") === "pilot RF2 settings", "pilot settings preserved");
+  check((await read(edge.page, "SCRIPTS/WF/wf.lua")).includes(byId("lua-scripts").version), "Lua scripts release read back");
+  check(await read(edge.page, "SCRIPTS/WF/settings.lua") === "pilot RF2 settings", "pilot settings preserved");
   check(await read(edge.page, "MODELS/model.yml") === "pilot's model", "model preserved");
   if (!quick) {
     check(await read(edge.page, "SCRIPTS/RFSUITE/user/preferences.ini") === "pilot suite data", "suite user data preserved");
@@ -570,8 +570,8 @@ try {
   // installation runs. Before staging nothing is written; during staging the installation stops
   // after the current file and Resume finishes it.
   // Its test.lua differs from the next fixture's, so that one has it to move again.
-  const cancelZip = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.0.7"', "SCRIPTS/RF2/MSP/test.lua": "code of the cancelled run",
-    "SCRIPTS/RF2/MSP/more.lua": "more code ".repeat(50) });
+  const cancelZip = zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.7"', "SCRIPTS/WF/MSP/test.lua": "code of the cancelled run",
+    "SCRIPTS/WF/MSP/more.lua": "more code ".repeat(50) });
   const cancelAt = async (phaseName, before = async () => {}) => {
     await edge.page.evaluate(() => {
       const proto = FileSystemFileHandle.prototype, folders = FileSystemDirectoryHandle.prototype;
@@ -600,7 +600,7 @@ try {
   };
   let cancelled = await cancelAt("Comparing with the card");
   check(cancelled.message === "Cancelled. Nothing was written to the card." && cancelled.log.includes("Cancelled by the user: Comparing with the card") &&
-    await edge.page.locator("#recovery").isHidden() && await read(edge.page, "RFUPDATE/transaction.json") === null, "Cancel before staging stops with nothing written, and the log says where");
+    await edge.page.locator("#recovery").isHidden() && await read(edge.page, "WFUPDATE/transaction.json") === null, "Cancel before staging stops with nothing written, and the log says where");
   let lockedAgain = false, asked = "";
   check(!(await edge.page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })))), "the page closes without a question once nothing runs");
   cancelled = await cancelAt("Staging package", async () => {
@@ -624,10 +624,10 @@ try {
     await edge.page.locator("#recovery").isVisible(), "Cancel during staging stops after the current file and offers to resume");
   await edge.page.locator("#repair-file").setInputFiles({ name: "cancel.zip", mimeType: "application/zip",
     buffer: Buffer.from(cancelZip) });
-  check((await waitOperation(edge.page)).includes("Recovery") && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.0.7"), "the cancelled installation is finished by Resume with the ZIP");
+  check((await waitOperation(edge.page)).includes("Recovery") && (await read(edge.page, "SCRIPTS/WF/wf.lua")).includes("1.0.7"), "the cancelled installation is finished by Resume with the ZIP");
 
   // Prepared files of a release that is in no catalogue any more: Resume finds the kept ZIP by itself.
-  const keptZip = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.0.8"', "SCRIPTS/RF2/MSP/test.lua": "kept code" }), keptRelease = localRelease("lua-scripts", keptZip, "1.0.8");
+  const keptZip = zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "1.0.8"', "SCRIPTS/WF/MSP/test.lua": "kept code" }), keptRelease = localRelease("lua-scripts", keptZip, "1.0.8");
   await edge.page.evaluate(async ({ release, data }) => {
     const { BrowserCardStore } = await import("/app/browser-store.js");
     const { installPackage } = await import("/app/transaction.js");
@@ -644,7 +644,7 @@ try {
     await new ZipCache().put(release, new Uint8Array(data));
   }, { release: keptRelease, data: Array.from(keptZip) });
   await edge.page.locator("#resume").click();
-  check((await waitOperation(edge.page)).includes("Recovery") && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.0.8"),
+  check((await waitOperation(edge.page)).includes("Recovery") && (await read(edge.page, "SCRIPTS/WF/wf.lua")).includes("1.0.8"),
     "Resume finishes the prepared installation from the kept ZIP");
 
   // The browser grants the screen lock only after the action is over (the question was declined).
@@ -658,7 +658,7 @@ try {
   check(true, "a screen lock granted after the action is over is let go at once");
   await edge.page.evaluate(() => { window.wakeDelay = 0; });
 
-  const fixture = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.1.0"' });
+  const fixture = zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "1.1.0"' });
   const fixtureRelease = localRelease("lua-scripts", fixture, "1.1.0");
   const moved = await edge.page.evaluate(async ({ release, data }) => {
     const { BrowserCardStore } = await import("/app/browser-store.js");
@@ -668,7 +668,7 @@ try {
     // them, so that move and the copy it would fall back to both fail.
     const original = { write: store.write.bind(store), move: store.move.bind(store) };
     let moves = 0;
-    const removed = (path) => { if (path === "SCRIPTS/RF2/MSP/test.lua") throw new Error("Simulated card removal"); };
+    const removed = (path) => { if (path === "SCRIPTS/WF/MSP/test.lua") throw new Error("Simulated card removal"); };
     store.write = async (path, bytes) => { removed(path); await original.write(path, bytes); };
     store.move = async (from, to) => { removed(to); await original.move(from, to); moves++; };
     try { await installPackage(store, release, new Uint8Array(data)); }
@@ -678,15 +678,15 @@ try {
   check(moved > 0, "staged files are moved into place in the browser (FileSystemHandle.move)");
   await cardSelected(edge.page, "EdgeTX");
   check(await edge.page.locator("#recovery").isVisible() && await edge.page.locator("#cancel").isHidden(), "applying transaction displayed as recovery-only");
-  // rf2.lua names another version in the same size, so the interrupted run had left it to its final
+  // wf.lua names another version in the same size, so the interrupted run had left it to its final
   // check: only the ZIP has the new one, and this ZIP is in no catalogue.
   await edge.page.locator("#resume").click();
   await assert.rejects(waitOperation(edge.page), /Original ZIP unavailable in the catalogue\. Choose the original file\./);
-  check(await edge.page.locator("#recovery").isVisible() && !(await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.1.0"),
+  check(await edge.page.locator("#recovery").isVisible() && !(await read(edge.page, "SCRIPTS/WF/wf.lua")).includes("1.1.0"),
     "Resume without the ZIP asks for it and changes nothing");
   await edge.page.locator("#repair-file").setInputFiles({ name: "fixture.zip", mimeType: "application/zip", buffer: Buffer.from(fixture) });
   check((await waitOperation(edge.page)).includes("Recovery") && await edge.page.locator("#recovery").isHidden(), "UI finishes the interrupted application with the ZIP");
-  check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.1.0"), "recovered package version verified");
+  check((await read(edge.page, "SCRIPTS/WF/wf.lua")).includes("1.1.0"), "recovered package version verified");
 
   // A FAT card under Windows refused a file call with InvalidStateError for a moment after the file
   // was written. Chrome's own getFile() is made to refuse the first N calls for one file after each
@@ -721,16 +721,16 @@ try {
     return { ...outcome, retries: log.map((line) => line.replace(/^\[.*?\] /, "")).filter((line) => line.startsWith("Retrying ")) };
   };
   // Each run brings other bytes for the file, so it is written (and refused) again.
-  const settleZip = (count, error) => zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.1.9"', "SCRIPTS/RF2/MSP/test.lua": "settled code " + count + error });
+  const settleZip = (count, error) => zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "1.1.9"', "SCRIPTS/WF/MSP/test.lua": "settled code " + count + error });
   let settled = await settling(1);
   check(!settled.failure && settled.refused > 0 && settled.retries.length === settled.refused &&
-    settled.retries.includes("Retrying read RFUPDATE/staging/SCRIPTS/RF2/MSP/test.lua: Chrome refused it with InvalidStateError (attempt 1 of 3)") &&
-    await read(edge.page, "SCRIPTS/RF2/MSP/test.lua") === "settled code 1InvalidStateError", "a file Chrome refuses once after each write is read on a retry, logged");
+    settled.retries.includes("Retrying read WFUPDATE/staging/SCRIPTS/WF/MSP/test.lua: Chrome refused it with InvalidStateError (attempt 1 of 3)") &&
+    await read(edge.page, "SCRIPTS/WF/MSP/test.lua") === "settled code 1InvalidStateError", "a file Chrome refuses once after each write is read on a retry, logged");
   settled = await settling(3);
   check(!settled.failure && settled.retries.some((line) => line.endsWith("(attempt 3 of 3)")), "refused three times after a write, the file is still installed");
   settled = await settling(4);
   check(settled.failure?.startsWith("InvalidStateError: An operation that depends on state cached") && settled.retries.length === 3 && settled.resumed &&
-    await read(edge.page, "SCRIPTS/RF2/MSP/test.lua") === "settled code 4InvalidStateError", "refused four times, the installation stops with the error and Resume finishes it");
+    await read(edge.page, "SCRIPTS/WF/MSP/test.lua") === "settled code 4InvalidStateError", "refused four times, the installation stops with the error and Resume finishes it");
   settled = await settling(1, "NotReadableError");
   check(settled.failure?.startsWith("NotReadableError") && settled.retries.length === 0 && settled.refused === 1, "any other DOMException is not retried");
 
@@ -771,39 +771,39 @@ try {
     (await (async () => { const v = "sha256:" + "a".repeat(64); await edge.page.locator("#local-sha").fill(v);
       const got = await edge.page.locator("#local-sha").inputValue(); await edge.page.locator("#local-sha").fill(""); return got === v; })()),
     "a SHA-256 pasted with GitHub's sha256: prefix is not cut off by the field");
-  const localBytes = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.2.0" -- longer, so it is written' });
+  const localBytes = zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "1.2.0" -- longer, so it is written' });
   await edge.page.locator("#debug-log").check();
   let local = await installLocal(localBytes, await sha256(localBytes));
   await edge.page.locator("#debug-log").uncheck();
   const steps = await edge.page.locator("#activity-text").textContent();
   check(/Local ZIP local\.zip: \d+ bytes, SHA-256 [0-9a-f]{64}/.test(steps) && steps.includes("Local ZIP: the entered SHA-256 matches") &&
     steps.includes("Install lua-scripts 1.2.0 (local.zip, ") && /reading the archive \| \d+ ms/.test(steps) &&
-    steps.includes("Journal: phase staging") && steps.includes("stage SCRIPTS/RF2/rf2.lua: written") &&
-    /place SCRIPTS\/RF2\/rf2\.lua: (moved|copied)/.test(steps) && /Verifying installation: \d+ files \| \d+ ms/.test(steps) &&
+    steps.includes("Journal: phase staging") && steps.includes("stage SCRIPTS/WF/wf.lua: written") &&
+    /place SCRIPTS\/WF\/wf\.lua: (moved|copied)/.test(steps) && /Verifying installation: \d+ files \| \d+ ms/.test(steps) &&
     /Cleanup: \d+ temporary files/.test(steps), "the debug log names every step of an installation with its file or count and duration");
   check(!local.error && local.message.includes("Local ZIP verified"), "local ZIP verifies and installs through form");
-  check(local.found === "Package: Rotorflight Lua Scripts\nVersion: 1.2.0\n" + en["local.checkChecksum"] && edge.page.dialogs[0].includes("Rotorflight Lua Scripts 1.2.0"),
+  check(local.found === "Package: Wingflight Lua Scripts\nVersion: 1.2.0\n" + en["local.checkChecksum"] && edge.page.dialogs[0].includes("Wingflight Lua Scripts 1.2.0"),
     "the package detected and the version read from the ZIP are shown before the confirmation and named in it");
   check(steps.includes("Local ZIP: no published release matches") && steps.includes("Local ZIP: layout candidates: lua-scripts") &&
     steps.includes("Local ZIP: package lua-scripts (layout)"), "the debug log names each step of the package detection");
-  check(await read(edge.page, "SCRIPTS/RF2/settings.lua") === "pilot RF2 settings", "settings preserved through recovery and local ZIP");
+  check(await read(edge.page, "SCRIPTS/WF/settings.lua") === "pilot RF2 settings", "settings preserved through recovery and local ZIP");
 
   local = await installLocal(localBytes, "0".repeat(64));
   check(local.error && local.message === en["error.hashMismatch"] && edge.page.dialogs.length === 0, "a wrong SHA-256 is refused before any question");
   local = await installLocal(localBytes, "not a checksum");
   check(local.error && local.message === en["error.hashFormat"], "a malformed SHA-256 is refused");
 
-  const unknownBytes = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "9.9.9"' });
+  const unknownBytes = zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "9.9.9"' });
   edge.page.answerDialog = (dialog) => dialog.dismiss();
   local = await installLocal(unknownBytes);
   check(edge.page.dialogs.length === 1 && edge.page.dialogs[0].startsWith(en["local.unverified"]) && local.warning &&
-    local.found === "Package: Rotorflight Lua Scripts\nVersion: 9.9.9\n" + en["local.unverified"], "an empty SHA-256 and no published release: the warning, then a confirmation");
-  check(local.message === en["local.cancelled"] && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("1.2.0") &&
-    await read(edge.page, "RFUPDATE/transaction.json") === null, "cancelled there, nothing is installed");
+    local.found === "Package: Wingflight Lua Scripts\nVersion: 9.9.9\n" + en["local.unverified"], "an empty SHA-256 and no published release: the warning, then a confirmation");
+  check(local.message === en["local.cancelled"] && (await read(edge.page, "SCRIPTS/WF/wf.lua")).includes("1.2.0") &&
+    await read(edge.page, "WFUPDATE/transaction.json") === null, "cancelled there, nothing is installed");
   edge.page.answerDialog = undefined;
   local = await installLocal(unknownBytes);
   const unverifiedLog = await edge.page.locator("#activity-text").textContent();
-  check(!local.error && local.message === en["local.doneUnverified"] && (await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes("9.9.9") &&
+  check(!local.error && local.message === en["local.doneUnverified"] && (await read(edge.page, "SCRIPTS/WF/wf.lua")).includes("9.9.9") &&
     unverifiedLog.includes(en["local.unverifiedShort"]) && !unverifiedLog.split("\n").at(-2).includes("verified and installed"),
     "confirmed, it installs and neither the result nor the log calls it verified");
 
@@ -811,15 +811,15 @@ try {
   const publishedBytes = new Uint8Array(await (await fetch(url + published.file)).arrayBuffer());
   local = await installLocal(publishedBytes, "", "renamed.zip");
   check(!local.error && local.message.includes("Local ZIP verified") && local.found.includes(en["local.checkOfficial"]) &&
-    local.found.startsWith("Package: Rotorflight Lua Scripts\nVersion: " + published.version) && !edge.page.dialogs[0].includes(en["local.unverified"]),
+    local.found.startsWith("Package: Wingflight Lua Scripts\nVersion: " + published.version) && !edge.page.dialogs[0].includes(en["local.unverified"]),
     "an empty SHA-256 and a published release: treated as that release, without the warning");
-  check((await read(edge.page, "SCRIPTS/RF2/rf2.lua")).includes(published.version), "the published release is on the card");
+  check((await read(edge.page, "SCRIPTS/WF/wf.lua")).includes(published.version), "the published release is on the card");
   check(await edge.page.locator("#local-found details.release-notes").count() === 1, "a local ZIP that is a published release shows that release's notes");
 
-  const noVersion = zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": "return {}" });
+  const noVersion = zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": "return {}" });
   edge.page.answerDialog = (dialog) => dialog.dismiss();
   local = await installLocal(noVersion, await sha256(noVersion));
-  check(local.found.startsWith("Package: Rotorflight Lua Scripts\nVersion: unknown") && edge.page.dialogs[0].includes("Rotorflight Lua Scripts unknown"),
+  check(local.found.startsWith("Package: Wingflight Lua Scripts\nVersion: unknown") && edge.page.dialogs[0].includes("Wingflight Lua Scripts unknown"),
     "a package that names no version is shown as unknown");
   await edge.page.locator("#local-sha").fill("a");
   check(await edge.page.locator("#local-found").isHidden(), "a changed checksum clears what was found for the earlier one");
@@ -828,17 +828,17 @@ try {
   check(local.found.startsWith("Package: RFSuite for EdgeTX\nVersion: 1.0.0") && edge.page.dialogs[0].includes("RFSuite for EdgeTX 1.0.0") &&
     local.message === en["local.cancelled"], "a suite ZIP is detected as RFSuite for EdgeTX");
   const refusedLocal = async (bytes, text, label) => {
-    const before = await read(edge.page, "SCRIPTS/RF2/rf2.lua");
+    const before = await read(edge.page, "SCRIPTS/WF/wf.lua");
     local = await installLocal(bytes);
     check(local.error && local.message === text && edge.page.dialogs.length === 0 && await edge.page.locator("#local-found").isHidden() &&
-      await read(edge.page, "RFUPDATE/transaction.json") === null && await read(edge.page, "SCRIPTS/RF2/rf2.lua") === before, label);
+      await read(edge.page, "WFUPDATE/transaction.json") === null && await read(edge.page, "SCRIPTS/WF/wf.lua") === before, label);
   };
-  await refusedLocal(zipFiles(ethosFiles), en["error.localOtherTab"].replace("{name}", "RFSuite for Ethos").replace("{system}", "Ethos"),
+  await refusedLocal(zipFiles(ethosFiles), en["error.localOtherTab"].replace("{name}", "Wingflight Suite for Ethos").replace("{system}", "Ethos"),
     "an Ethos ZIP on the EdgeTX tab is refused with the tab it belongs to, before any question, nothing written");
   await refusedLocal(zipFiles({ "README.md": "x", "docs/a.txt": "y" }), en["error.localUnknown"]
-    .replace("{packages}", "RFSuite for EdgeTX, Rotorflight Lua Scripts, RFSuite for Ethos").replace("{found}", "README.md, docs"),
+    .replace("{packages}", "RFSuite for EdgeTX, Wingflight Lua Scripts, Wingflight Suite for Ethos").replace("{found}", "README.md, docs"),
     "a ZIP that is no known package is refused naming what it holds");
-  await refusedLocal(zipFiles({ ...suiteFiles, ...luaFiles }), en["error.localAmbiguous"].replace("{packages}", "RFSuite for EdgeTX, Rotorflight Lua Scripts"),
+  await refusedLocal(zipFiles({ ...suiteFiles, ...luaFiles }), en["error.localAmbiguous"].replace("{packages}", "RFSuite for EdgeTX, Wingflight Lua Scripts"),
     "a ZIP that matches more than one package is refused");
   // The EdgeTX the radio runs (semver: in RADIO/radio.yml), as the desktop app advises on it: below
   // 2.11 a warning that the suite does not run, below 2.12.6 a quiet hint, else nothing.
@@ -861,7 +861,7 @@ try {
   local = await installLocal(zipFiles(suiteFiles));
   check(edge.page.dialogs[0].endsWith("\n\n" + unsupported("2.10.5")) && local.message === en["local.cancelled"],
     "below EdgeTX 2.11 the confirmation for RFSuite for EdgeTX carries the warning");
-  local = await installLocal(zipFiles({ ...luaFiles, "SCRIPTS/RF2/rf2.lua": 'luaVersion = "1.3.0"' }));
+  local = await installLocal(zipFiles({ ...luaFiles, "SCRIPTS/WF/wf.lua": 'luaVersion = "1.3.0"' }));
   check(!edge.page.dialogs[0].includes(unsupported("2.10.5")), "the Lua Scripts are installed without it");
   await edge.page.locator("#tab-download").click();
   edge.page.dialogs = [];
@@ -880,7 +880,7 @@ try {
 
   const ethos = await newContext();
   await ethos.page.locator("#activity-log summary").click();
-  await seed(ethos.page, { "sdcard.cpuid": "marker", "scripts/rfsuite/main.lua": "local version = {major=0, minor=1, revision=0}", "scripts/other/main.lua": "other app", "models/model.bin": "pilot model" });
+  await seed(ethos.page, { "sdcard.cpuid": "marker", "scripts/wfsuite/main.lua": "local version = {major=0, minor=1, revision=0}", "scripts/other/main.lua": "other app", "models/model.bin": "pilot model" });
   await tab(ethos.page, "Ethos").click();
   await ethos.page.locator("#switch-ethos").click();
   await waitOperation(ethos.page);
@@ -908,7 +908,7 @@ try {
   await choose(ethos.page, "ethos-suite");
   await ethos.page.locator("#install-selected").click();
   check((await waitOperation(ethos.page)).includes("Installed 1 package"), "official Ethos package installs through UI");
-  check((await read(ethos.page, "scripts/rfsuite/main.lua")).includes("major = " + byId("ethos-suite").version.split(".")[0]), "Ethos main script read back");
+  check((await read(ethos.page, "scripts/wfsuite/main.lua")).includes("major = " + byId("ethos-suite").version.split(".")[0]), "Ethos main script read back");
   check(await read(ethos.page, "scripts/other/main.lua") === "other app", "another Ethos app preserved");
   check(await read(ethos.page, "models/model.bin") === "pilot model", "Ethos model preserved");
   check(ethos.errors.length === 0, "Ethos UI no uncaught errors");

@@ -6,7 +6,7 @@ A development build (a version with +commit) does not ask. Nothing is downloaded
 import json
 import re
 
-REPOSITORY = "rotorflight/radio-updater"
+REPOSITORY = "WingFlight/wingflight-radio-updater"
 TAG = re.compile(r"^(release|snapshot)/(\d+)\.(\d+)\.(\d+)$")
 LABEL = re.compile(r"^(\d+)\.(\d+)\.(\d+)(-snapshot)?$")
 

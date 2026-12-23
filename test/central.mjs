@@ -24,14 +24,14 @@ async function verifySuite(card) {
   assert.equal(await text(card, "SCRIPTS/TOOLS/other.lua"), "other tool");
   assert.equal(await text(card, "SOUNDS/rf/custom.wav"), "custom sound");
   assert.equal(await pendingTransaction(card), null);
-  assert.equal(await card.kind("RFUPDATE"), null);
+  assert.equal(await card.kind("WFUPDATE"), null);
 }
 
 test("catalogue maps only official assets to their release channel", () => {
   assert.deepEqual(matchAsset("edgetx-suite", "snapshot/0.3.0", "rfsuite-radio-install-v0.3.0_de.zip"), { version: "0.3.0", language: "de" });
   assert.equal(channelForTag("release/2.3.0-RC3"), "candidate");
   assert.equal(matchAsset("ethos-suite", "release/2.3.0", "rfsuite-updater-windows.zip"), null);
-  assert.equal(matchAsset("lua-scripts", "snapshot/2.3.0-20260211", "rotorflight-lua-scripts-snapshot-2.3.0-20260211.zip").language, "all");
+  assert.equal(matchAsset("lua-scripts", "snapshot/2.3.0-20260211", "wingflight-lua-edgetx-snapshot-2.3.0-20260211.zip").language, "all");
 });
 
 test("catalogue carries the reviewed ownership policy and rejects a modified one", () => {
@@ -50,7 +50,7 @@ test("suite updates the old layout, preserves user data and writes entries last"
   const newInfo = await recognise(card);
   assert.equal(newInfo.packages[0].version, "1.0.0");
   assert.equal(newInfo.packages[0].language, "en");
-  const actualWrites = card.operations.filter(([op, path]) => op === "write" && !path.startsWith("RFUPDATE/"));
+  const actualWrites = card.operations.filter(([op, path]) => op === "write" && !path.startsWith("WFUPDATE/"));
   const firstEntry = actualWrites.findIndex(([, path]) => path === "SCRIPTS/TOOLS/rfsuite.lua");
   assert(firstEntry > actualWrites.findIndex(([, path]) => path.endsWith("feature.lua")));
   assert(!actualWrites.some(([, path]) => path.includes("/user/") || path.includes("rfsuite.user")));
@@ -61,18 +61,18 @@ test("Lua scripts coexist with suite, preserve settings and remove stale bytecod
   await installPackage(card, suiteRelease, suite);
   await installPackage(card, luaRelease, lua);
   await verifySuite(card);
-  assert.equal(await text(card, "SCRIPTS/RF2/settings.lua"), "pilot settings");
-  assert.equal(await text(card, "WIDGETS/RfTool/main.luac"), null);
-  assert.equal(await text(card, "SCRIPTS/RF2/old.lua"), null);
+  assert.equal(await text(card, "SCRIPTS/WF/settings.lua"), "pilot settings");
+  assert.equal(await text(card, "WIDGETS/WfTool/main.luac"), null);
+  assert.equal(await text(card, "SCRIPTS/WF/old.lua"), null);
   assert.equal((await recognise(card)).packages.find((p) => p.id === "lua-scripts").version, "1.0.0");
 });
 
-test("Ethos installs flat manifest package only into scripts/rfsuite", async () => {
+test("Ethos installs flat manifest package only into scripts/wfsuite", async () => {
   const card = await ethosCard();
   await installPackage(card, ethosRelease, ethos);
-  assert.equal(await text(card, "scripts/rfsuite/lib/code.lua"), "new code");
-  assert.equal(await text(card, "scripts/rfsuite/main.luac"), null);
-  assert.equal(await text(card, "scripts/rfsuite/lib/obsolete.lua"), null);
+  assert.equal(await text(card, "scripts/wfsuite/lib/code.lua"), "new code");
+  assert.equal(await text(card, "scripts/wfsuite/main.luac"), null);
+  assert.equal(await text(card, "scripts/wfsuite/lib/obsolete.lua"), null);
   assert.equal(await text(card, "scripts/other/main.lua"), "other script");
   assert.equal(await text(card, "models/model.bin"), "pilot model");
   assert.equal((await recognise(card)).packages[0].language, "en");
@@ -90,14 +90,14 @@ test("unknown card, wrong ZIP digest, unsafe paths and foreign transaction are r
   const outside = zipFiles({ ...suiteFiles, "MODELS/model.yml": "bad" });
   await assert.rejects(installPackage(card, localRelease("edgetx-suite", outside), outside), /permitted package layout/);
   assert.equal(card.operations.length, 0);
-  await card.put("RFUPDATE/foreign.txt", "keep");
-  await assert.rejects(installPackage(card, suiteRelease, suite), /Unrecognised RFUPDATE/);
-  assert.equal(await text(card, "RFUPDATE/foreign.txt"), "keep");
+  await card.put("WFUPDATE/foreign.txt", "keep");
+  await assert.rejects(installPackage(card, suiteRelease, suite), /Unrecognised WFUPDATE/);
+  assert.equal(await text(card, "WFUPDATE/foreign.txt"), "keep");
 });
 
 test("stage failure leaves old entries and can resume only with original ZIP", async () => {
   const card = await edgetxCard();
-  card.fault = (operation, path) => { if (operation === "write" && path.includes("RFUPDATE/staging") && path.endsWith("feature.lua")) throw new Error("Injected stage failure"); };
+  card.fault = (operation, path) => { if (operation === "write" && path.includes("WFUPDATE/staging") && path.endsWith("feature.lua")) throw new Error("Injected stage failure"); };
   await assert.rejects(installPackage(card, suiteRelease, suite), /Injected stage/);
   assert.equal((await pendingTransaction(card)).phase, "staging");
   assert((await text(card, "SCRIPTS/TOOLS/rfsuite.lua")).includes("rfsuite-core"));
@@ -110,7 +110,7 @@ test("stage failure leaves old entries and can resume only with original ZIP", a
 
 test("allocation failure keeps old suite and permits cancelling", async () => {
   const card = await edgetxCard();
-  card.fault = (op, path) => { if (op === "write" && path === "RFUPDATE/reserve.bin") throw new Error("No space"); };
+  card.fault = (op, path) => { if (op === "write" && path === "WFUPDATE/reserve.bin") throw new Error("No space"); };
   await assert.rejects(installPackage(card, suiteRelease, suite), /No space/);
   assert.equal((await pendingTransaction(card)).phase, "ready");
   assert((await text(card, "SCRIPTS/TOOLS/rfsuite.lua")).includes("rfsuite-core"));
@@ -147,7 +147,7 @@ test("apply failure leaves staged data and survives a restart without another do
   await assert.rejects(installPackage(card, suiteRelease, suite), /Card disconnected/);
   assert.equal((await pendingTransaction(card)).phase, "applying");
   assert.equal(await text(card, "SCRIPTS/TOOLS/rfsuite.lua"), null);
-  assert.equal(await text(card, "RFUPDATE/staging/SCRIPTS/RFSUITE/core/lib/feature.lua"), "new code");
+  assert.equal(await text(card, "WFUPDATE/staging/SCRIPTS/RFSUITE/core/lib/feature.lua"), "new code");
   await assert.rejects(cancelInstallation(card), /Resume/);
   card.fault = null;
   await resumeInstallation(card);
@@ -159,12 +159,12 @@ test("entry write failure and partial cleanup both recover", async () => {
   card.fault = (op, path) => { if (op === "write" && path === "SCRIPTS/FUNCTIONS/rfsbg.lua") throw new Error("Entry interruption"); };
   await assert.rejects(installPackage(card, suiteRelease, suite), /Entry interruption/);
   assert.equal((await pendingTransaction(card)).phase, "applying");
-  card.fault = (op, path) => { if (op === "remove" && path === "RFUPDATE/staging") throw new Error("Cleanup interrupted"); };
+  card.fault = (op, path) => { if (op === "remove" && path === "WFUPDATE/staging") throw new Error("Cleanup interrupted"); };
   await assert.rejects(resumeInstallation(card), /Cleanup interrupted/);
   assert.equal((await pendingTransaction(card)).phase, "complete");
   const before = await text(card, "SCRIPTS/TOOLS/rfsuite.lua");
   card.fault = null;
-  await card.remove("RFUPDATE/staging", true); // Simulate staging already removed at disconnect.
+  await card.remove("WFUPDATE/staging", true); // Simulate staging already removed at disconnect.
   await resumeInstallation(card);
   assert.equal(await text(card, "SCRIPTS/TOOLS/rfsuite.lua"), before);
   await verifySuite(card);
@@ -175,7 +175,7 @@ test("staging corruption is refused before further card writes", async () => {
   card.fault = (op, path) => { if (op === "write" && path === "SCRIPTS/RFSUITE/core/lib/feature.lua") throw new Error("Interrupted"); };
   await assert.rejects(installPackage(card, suiteRelease, suite), /Interrupted/);
   card.fault = null;
-  await card.put("RFUPDATE/staging/SCRIPTS/RFSUITE/core/lib/feature.lua", "broken");
+  await card.put("WFUPDATE/staging/SCRIPTS/RFSUITE/core/lib/feature.lua", "broken");
   card.operations = [];
   await assert.rejects(resumeInstallation(card), /File verification failed/);
   assert.equal(card.operations.length, 0);
@@ -187,7 +187,7 @@ if (process.env.REAL_PACKAGES === "1") {
   for (const [id, file, version, lang] of [
     ["edgetx-suite", "suite.zip", "0.3.0", "en"],
     ["lua-scripts", "scripts.zip", "2.3.0.1", "all"],
-    ["ethos-suite", "rotorflight-lua-ethos-suite-2.3.0-en.zip", "2.3.0", "en"]
+    ["ethos-suite", "wingflight-lua-ethos-suite-2.3.0-en.zip", "2.3.0", "en"]
   ]) test("real release " + id + " validates and installs", async () => {
     const bytes = await readFile(new URL("../packages/" + file, import.meta.url));
     const release = localRelease(id, bytes, version, lang);

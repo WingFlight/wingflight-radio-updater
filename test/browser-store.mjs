@@ -109,31 +109,31 @@ const text = async (store, path) => { const data = await store.read(path); retur
 test("move() renames a file into place and replaces the file there", async () => {
   const { root } = card();
   const store = new BrowserCardStore(root);
-  await store.write("RFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
+  await store.write("WFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
   await store.write("SCRIPTS/a.lua", bytes("old"));
-  await store.move("RFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua");
+  await store.move("WFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua");
   assert.equal(await text(store, "SCRIPTS/a.lua"), "new");
-  assert.equal(await store.kind("RFUPDATE/staging/SCRIPTS/a.lua"), null);
+  assert.equal(await store.kind("WFUPDATE/staging/SCRIPTS/a.lua"), null);
 });
 
 test("a move that took effect before it failed does not remove the moved file", async () => {
   const { root, state } = card();
   const store = new BrowserCardStore(root);
-  await store.write("RFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
+  await store.write("WFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
   await store.write("SCRIPTS/a.lua", bytes("old"));
   state.moveFault = "after";
-  await store.move("RFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua").catch(() => {});
+  await store.move("WFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua").catch(() => {});
   assert.equal(await text(store, "SCRIPTS/a.lua"), "new", "the only copy is kept");
 });
 
 test("a move that did not take place keeps the staged copy", async () => {
   const { root, state } = card();
   const store = new BrowserCardStore(root);
-  await store.write("RFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
+  await store.write("WFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
   await store.write("SCRIPTS/a.lua", bytes("old"));
   state.moveFault = "before";
-  await assert.rejects(store.move("RFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua"));
-  assert.equal(await text(store, "RFUPDATE/staging/SCRIPTS/a.lua"), "new");
+  await assert.rejects(store.move("WFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua"));
+  assert.equal(await text(store, "WFUPDATE/staging/SCRIPTS/a.lua"), "new");
 });
 
 // A FAT card refusing a file call with InvalidStateError for a moment after the file was written:
@@ -179,16 +179,16 @@ test("the size, the lookup, a move and a removal refused after a write are tried
     const { root, state } = card();
     const store = new BrowserCardStore(root);
     state.unsettledOn = on; state.unsettled = 2;
-    await store.write("RFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
-    if (on === "getFile") assert.equal(await store.size("RFUPDATE/staging/SCRIPTS/a.lua"), 3);
-    if (on === "getFileHandle") assert.equal(await store.kind("RFUPDATE/staging/SCRIPTS/a.lua"), "file");
+    await store.write("WFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
+    if (on === "getFile") assert.equal(await store.size("WFUPDATE/staging/SCRIPTS/a.lua"), 3);
+    if (on === "getFileHandle") assert.equal(await store.kind("WFUPDATE/staging/SCRIPTS/a.lua"), "file");
     if (on === "move") {
-      await store.move("RFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua");
+      await store.move("WFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua");
       assert.equal(await text(store, "SCRIPTS/a.lua"), "new");
     }
     if (on === "removeEntry") {
-      await store.remove("RFUPDATE/staging/SCRIPTS/a.lua");
-      assert.equal(await store.kind("RFUPDATE/staging/SCRIPTS/a.lua"), null);
+      await store.remove("WFUPDATE/staging/SCRIPTS/a.lua");
+      assert.equal(await store.kind("WFUPDATE/staging/SCRIPTS/a.lua"), null);
     }
     assert.equal(state.failures, 2, on);
     assert.equal(retries().length, 2, on + ": " + notes.join("\n"));
@@ -213,8 +213,8 @@ test("a move whose staged file the card refuses to look up is tried again", asyn
   const { root, state } = card();
   const store = new BrowserCardStore(root);
   state.unsettledOn = "getFileHandle"; state.unsettled = 2;
-  await store.write("RFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
-  await store.move("RFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua");
+  await store.write("WFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
+  await store.move("WFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua");
   assert.equal(state.failures, 2, "the move's lookup and the check before the retry");
   assert.equal(retries().length, 1);
   assert.equal(await text(store, "SCRIPTS/a.lua"), "new");
@@ -224,9 +224,9 @@ test("a move that took effect before it was refused is not repeated", async () =
   quick();
   const { root, state } = card();
   const store = new BrowserCardStore(root);
-  await store.write("RFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
+  await store.write("WFUPDATE/staging/SCRIPTS/a.lua", bytes("new"));
   state.moveFault = "after";
-  await assert.rejects(store.move("RFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua"), { name: "InvalidStateError" });
+  await assert.rejects(store.move("WFUPDATE/staging/SCRIPTS/a.lua", "SCRIPTS/a.lua"), { name: "InvalidStateError" });
   assert.equal(retries().length, 0);
   assert.equal(await text(store, "SCRIPTS/a.lua"), "new");
 });
@@ -259,7 +259,7 @@ test("an installation on a card that refuses each file once after it was written
   store.state.unsettled = 1;
   await installPackage(store, localRelease("edgetx-suite", archive), archive);
   assert.equal(await text(store, "SCRIPTS/RFSUITE/core/lib/feature.lua"), "new code");
-  assert.equal(await store.kind("RFUPDATE"), null);
+  assert.equal(await store.kind("WFUPDATE"), null);
   assert.ok(store.state.failures > 0 && retries().length === store.state.failures, notes.join("\n"));
 });
 
@@ -277,6 +277,6 @@ test("a file refused four times stops the installation; Resume finishes it", asy
   store.state.unsettled = 0;
   await resumeInstallation(store, zip);
   assert.equal(await text(store, "SCRIPTS/RFSUITE/core/app/gfx/swash.png"), "image");
-  assert.equal(await store.kind("RFUPDATE"), null);
+  assert.equal(await store.kind("WFUPDATE"), null);
   void archive;
 });

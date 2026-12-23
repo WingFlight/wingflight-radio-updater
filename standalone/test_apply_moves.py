@@ -47,7 +47,7 @@ class Moves(unittest.TestCase):
             self.assertEqual(self.store.read(path), PACKAGE[path].encode(), path)
         self.assertEqual(self.store.read(PROTECTED), b"pilot settings")
         self.assertIsNone(self.installer.pending())
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def phases(self):
         return list(dict.fromkeys(event[0] for event in self.events))
@@ -55,7 +55,7 @@ class Moves(unittest.TestCase):
     def test_code_is_moved_entries_are_copied(self):
         self.installer.install(self.release, self.data)
         self.assert_installed()
-        destinations = [path for path in self.store.writes if not path.startswith("RFUPDATE/")]
+        destinations = [path for path in self.store.writes if not path.startswith("WFUPDATE/")]
         self.assertEqual(destinations, ["SCRIPTS/TOOLS/rfsuite.lua"], "only the entry file is written in place")
         self.assertEqual(sorted(self.store.moves), sorted(CODE), "everything else is renamed from staging")
         self.assertIn("Removing temporary files", self.phases())
@@ -157,7 +157,7 @@ class Moves(unittest.TestCase):
         self.events.clear()
         self.installer.install(self.release, self.data)
         self.assert_installed()
-        content = [path for path in self.store.writes if not path.startswith("RFUPDATE/transaction.json")]
+        content = [path for path in self.store.writes if not path.startswith("WFUPDATE/transaction.json")]
         self.assertEqual(sorted(content), sorted([f"{STAGING}/SCRIPTS/TOOLS/rfsuite.lua", "SCRIPTS/TOOLS/rfsuite.lua"]))
         self.assertEqual(self.store.moves, [])
         unchanged = [event for event in self.events if event[0] == "Unchanged files"]
@@ -169,7 +169,7 @@ class Moves(unittest.TestCase):
         with self.assertRaises(OSError):
             self.installer.install(self.release, self.data)
         self.store.fault = None
-        journal = json.loads(self.store.read("RFUPDATE/transaction.json"))
+        journal = json.loads(self.store.read("WFUPDATE/transaction.json"))
         self.assertEqual(sorted(journal["unchanged"]), sorted(CODE[:3]))
         self.assertIsNone(self.store.kind(f"{STAGING}/{CODE[0]}"), "an unchanged file is not staged")
         # Changed on the card after planning: it is staged on the repair and the install completes.
@@ -232,7 +232,7 @@ class Moves(unittest.TestCase):
         with patch.object(core.shutil, "disk_usage", return_value=usage._replace(free=3_900_000)):
             with self.assertRaisesRegex(ValueError, "Not enough free space"):
                 self.installer.install(release, data)
-        self.assertIsNone(self.store.kind("RFUPDATE"), "refused before the first write")
+        self.assertIsNone(self.store.kind("WFUPDATE"), "refused before the first write")
         # The space runs out after staging: refused before an entry file is removed.
         answers = [usage, usage._replace(free=3_900_000)]
         with patch.object(core.shutil, "disk_usage", side_effect=lambda _: answers.pop(0)):
@@ -304,8 +304,8 @@ class Moves(unittest.TestCase):
         self.assert_installed()
 
     def test_recursive_removal_stays_inside_the_updater_trees(self):
-        (self.root / "RFUPDATE/staging/SCRIPTS").mkdir(parents=True)
-        for path in ("SCRIPTS", "RFUPDATE", "RFUPDATE/staging/SCRIPTS"):
+        (self.root / "WFUPDATE/staging/SCRIPTS").mkdir(parents=True)
+        for path in ("SCRIPTS", "WFUPDATE", "WFUPDATE/staging/SCRIPTS"):
             with self.subTest(path=path):
                 with self.assertRaisesRegex(ValueError, "Refusing"):
                     self.store.walk_tree(path)
@@ -382,11 +382,11 @@ class EmptyCard(unittest.TestCase):
     def assert_installed(self):
         for path in CODE + [ENTRY]:
             self.assertEqual(self.store.read(path), PACKAGE[path].encode(), path)
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
         self.assertEqual(self.store.read("SCRIPTS/TOOLS/other.lua"), b"other tool")
 
     def content(self):
-        return [path for path in self.store.writes if not path.startswith("RFUPDATE/transaction.json")]
+        return [path for path in self.store.writes if not path.startswith("WFUPDATE/transaction.json")]
 
     def test_every_file_is_written_once_to_its_place_the_entries_last(self):
         self.installer.install(self.release, self.data)
@@ -424,7 +424,7 @@ class EmptyCard(unittest.TestCase):
         with patch.object(core.shutil, "disk_usage", return_value=usage._replace(free=once)):
             with self.assertRaisesRegex(ValueError, "Not enough free space"):
                 self.installer.install(self.release, self.data)
-        self.assertIsNone(self.store.kind("RFUPDATE"))
+        self.assertIsNone(self.store.kind("WFUPDATE"))
 
     def test_anything_of_the_package_on_the_card_keeps_the_way_through_staging(self):
         for path in (ENTRY, ENTRY + "c", "SCRIPTS/RFSUITE/core/left.lua"):
@@ -460,7 +460,7 @@ class LinkSwaps(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         base = Path(self.temp.name)
         self.root, self.outside = base / "card", base / "outside"
-        put(self.root, {"RFUPDATE/staging/SCRIPTS/x.lua": "staged"})
+        put(self.root, {"WFUPDATE/staging/SCRIPTS/x.lua": "staged"})
         put(self.outside, {"x.lua": "the pilot's file elsewhere"})
         self.store = CardStore(self.root)
 
@@ -468,23 +468,23 @@ class LinkSwaps(unittest.TestCase):
         self.temp.cleanup()
 
     def swap(self):
-        folder = self.root / "RFUPDATE/staging/SCRIPTS"
+        folder = self.root / "WFUPDATE/staging/SCRIPTS"
         (folder / "x.lua").unlink()
         folder.rmdir()
         junction(folder, self.outside)
 
     def test_cleanup_refuses_a_folder_swapped_after_the_walk(self):
-        files, folders = self.store.walk_tree("RFUPDATE/staging")
+        files, folders = self.store.walk_tree("WFUPDATE/staging")
         self.swap()
         with self.assertRaisesRegex(ValueError, "link or mount"):
-            self.store.clear_tree("RFUPDATE/staging", files, folders)
+            self.store.clear_tree("WFUPDATE/staging", files, folders)
         self.assertEqual((self.outside / "x.lua").read_text(), "the pilot's file elsewhere")
 
     def test_a_folder_swapped_after_a_lookup_is_refused_on_the_next(self):
-        self.assertIsNotNone(self.store.resolve("RFUPDATE/staging/SCRIPTS/x.lua"))
+        self.assertIsNotNone(self.store.resolve("WFUPDATE/staging/SCRIPTS/x.lua"))
         self.swap()
         with self.assertRaisesRegex(ValueError, "link or mount"):
-            self.store.remove("RFUPDATE/staging/SCRIPTS/x.lua")
+            self.store.remove("WFUPDATE/staging/SCRIPTS/x.lua")
         self.assertEqual((self.outside / "x.lua").read_text(), "the pilot's file elsewhere")
 
 

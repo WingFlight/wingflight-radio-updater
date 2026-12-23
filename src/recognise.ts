@@ -22,7 +22,7 @@ function suiteBuildVersion(plain: string | null, build: string | null): string |
   const named = pick(build, /^[0-9a-f]{16}-([0-9][0-9A-Za-z.-]{0,80})$/);
   return plain && named?.startsWith(plain + "-") ? named : plain;
 }
-/** RFSuite for Ethos: scripts/rfsuite/main.lua (major, minor, revision and an optional suffix).
+/** Wingflight Suite for Ethos: scripts/wfsuite/main.lua (major, minor, revision and an optional suffix).
  * The published releases write the whole version into the suffix (suffix = "2.3.1-20260908"
  * beside revision = 0); a suffix that is a version of its own is the version. 2.1 and the first
  * candidates of 2.2.0 name it as config.Version instead. */
@@ -32,7 +32,7 @@ export function ethosVersion(mainLua: string | null): { version: string | null; 
   if (plain && suffix && /^\d+\.\d+/.test(suffix)) return { version: suffix, suffix };
   return { version: plain ? plain + (suffix ? (suffix.startsWith("-") ? suffix : "-" + suffix) : "") : pick(mainLua, /config\.Version\s*=\s*"([^"]+)"/), suffix };
 }
-/** Rotorflight Lua Scripts: SCRIPTS/RF2/rf2.lua (luaVersion), up to 2.2.0 SCRIPTS/RF2/ui.lua (LUA_VERSION). */
+/** Wingflight Lua Scripts: SCRIPTS/WF/wf.lua (luaVersion), up to 2.2.0 SCRIPTS/WF/ui.lua (LUA_VERSION). */
 export const scriptsVersion = (rf2Lua: string | null, uiLua: string | null = null) =>
   pick(rf2Lua, /luaVersion\s*=\s*"([^"]+)"/) ?? pick(uiLua, /LUA_VERSION\s*=\s*"([^"]+)"/);
 /** Stands for the text of a version file that is there and cannot be read; no pattern finds a version in it. */
@@ -179,16 +179,16 @@ async function recogniseCard(card: CardView): Promise<CardInfo> {
       result.packages.push(active);
       for (const inactive of layouts) if (inactive !== active) result.leftovers.push(inactive.layout!);
     }
-    if (await card.has("SCRIPTS/RF2", "directory")) {
-      const rf2 = await card.evidence("SCRIPTS/RF2/rf2.lua");
-      // Only a card whose rf2.lua names no version is asked for the older file; not one whose rf2.lua cannot be read.
-      const ui = rf2 !== UNREADABLE && scriptsVersion(rf2) === null ? await card.evidence("SCRIPTS/RF2/ui.lua") : null;
-      // An rf2.lua is the package's; a ui.lua alone only if it names the package's version.
+    if (await card.has("SCRIPTS/WF", "directory")) {
+      const rf2 = await card.evidence("SCRIPTS/WF/wf.lua");
+      // Only a card whose wf.lua names no version is asked for the older file; not one whose wf.lua cannot be read.
+      const ui = rf2 !== UNREADABLE && scriptsVersion(rf2) === null ? await card.evidence("SCRIPTS/WF/ui.lua") : null;
+      // An wf.lua is the package's; a ui.lua alone only if it names the package's version.
       if (rf2 !== null || scriptsVersion(null, ui) !== null) result.packages.push({ id: "lua-scripts", version: scriptsVersion(rf2, ui), language: "all", build: null });
-      else result.leftovers.push("SCRIPTS/RF2");
+      else result.leftovers.push("SCRIPTS/WF");
     }
   } else if (result.system === "Ethos") {
-    const layout = "scripts/rfsuite";
+    const layout = "scripts/wfsuite";
     await card.list("scripts");
     const main = await card.evidence(layout + "/main.lua");
     if (main !== null) {
