@@ -288,7 +288,7 @@ def smoke(catalogue_path, result):
     try:
         app = App(root, catalog)
         root.update_idletasks()
-        if len(app.rows) != 3:
+        if len(app.rows) != len(catalog.policies):
             raise RuntimeError("Package UI missing.")
         if "version unknown" in root.title():
             raise RuntimeError("Version label missing from the package.")
